@@ -1,0 +1,144 @@
+fetch:
+  days: 3
+  max_results_per_source: 1000
+sources:
+  arxiv:
+    enabled: true
+    categories:
+    - cs.CV
+    - cs.CL
+    - cs.CR
+    - cs.LG
+    - cs.MM
+  dblp:
+    enabled: true        # 按刊物 TOC 精确抓取（无配额限制）
+    enrich_max: 400      # 日常抓取：标题预筛后 Semantic Scholar 批量补摘要上限
+    full_enrich_max: 30000  # 两年回溯扫描：全量补摘要上限
+    crossref_fallback: 30  # S2 补不到的再用 CrossRef 逐篇兜底（慢，限制篇数）
+  openalex:
+    enabled: false       # 已由 DBLP 承担按刊物抓取；想补充检索式召回可改回 true（有每日配额）
+    mailto: ''
+    searches:
+    - multimodal jailbreak
+    - multimodal large language model safety
+    - vision language model adversarial
+    - text-to-image model safety
+    - multimodal guardrail
+keywords:
+  modality:
+  - multimodal
+  - multi-modal
+  - omni-modal
+  - vision-language
+  - vision language
+  - visual language
+  - vision-and-language
+  - VLM
+  - MLLM
+  - LVLM
+  - image-text
+  - visual instruction
+  - audio-visual
+  - video-language
+  - text-to-image
+  - text-to-video
+  - diffusion model
+  safety:
+  - jailbreak
+  - adversarial
+  - safety
+  - guardrail
+  - alignment
+  - aligned
+  - red team
+  - red-team
+  - redteam
+  - harmful
+  - toxicity
+  - toxic
+  - unsafe
+  - prompt injection
+  - backdoor
+  - privacy
+  - bias
+  - fairness
+  - defense
+  - attack
+  - robustness
+  - watermark
+  - deepfake
+  - misuse
+  - vulnerability
+  - hallucination
+topics:
+  越狱攻击与防御:
+  - jailbreak
+  - prompt injection
+  - red team
+  - red-team
+  - redteam
+  - bypass
+  对抗攻击与鲁棒性:
+  - adversarial
+  - robustness
+  - perturbation
+  - evasion
+  安全对齐与护栏:
+  - alignment
+  - aligned
+  - guardrail
+  - safety
+  - harmful
+  - toxicity
+  - toxic
+  - unsafe
+  - misuse
+  - bias
+  - fairness
+  - moderation
+  隐私与后门:
+  - privacy
+  - backdoor
+  - data leakage
+  - memorization
+  - vulnerability
+  Deepfake 与生成内容检测:
+  - deepfake
+  - watermark
+  - synthetic media
+  - AI-generated
+  - generated content detection
+llm:
+  enabled: true
+  base_url: https://api.openai.com/v1
+  model: gpt-4o-mini
+  api_key_env: OPENAI_API_KEY
+  threshold: 6
+  abstract_max_chars: 2000
+  workers: 4
+venues:
+  enabled: true
+  file: 重要期刊会议时间表.xlsx
+  ddl_remind_days: 60
+  categories:
+  - 网络与信息安全
+  - 人工智能
+  restrict_daily: true   # 日常抓取的 OpenAlex 检索限定在上述刊物内（arXiv 预印本不受限）
+output:
+  dir: output
+  abstract_excerpt_chars: 400
+state:
+  seen_file: state/seen.json
+  db_file: state/papers.db
+  venue_sources_cache: state/venue_sources.json
+schedule:
+  enabled: true
+  hour: 9
+  minute: 30
+scan:
+  years: 2
+  max_results: 20000
+  llm_refine_limit: 300
+web:
+  host: 127.0.0.1
+  port: 5000

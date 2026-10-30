@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+env/
+
+# Runtime state and generated output
+state/
+output/
+_e2e/
+
+# Local scratch / backups / editor settings
+.claude/
+config.yaml.bak
+_peek_out.txt
+_e2e_config.yaml
+*.log
+.env

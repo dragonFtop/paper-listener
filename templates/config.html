@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+{% block title %}配置 - 论文监听器{% endblock %}
+{% block content %}
+{% if saved %}
+<div class="card flash"><span class="ok">✓ 配置已保存</span>
+  <span class="muted">（原文件已备份为 config.yaml.bak），定时任务已按新时间重排。</span></div>
+{% endif %}
+<div class="card">
+  <h3>监控配置</h3>
+  <p class="muted">保存会以 pyyaml 重写 config.yaml，原文件中的注释会丢失（自动备份 .bak）。
+     API Key 与主题桶等其他项请直接编辑 config.yaml。</p>
+  <form method="post">
+    <div class="card" style="background:#f8f9fd; box-shadow:none">
+      <h3>监控刊物类别</h3>
+      <p class="muted" style="margin-top:0">来自刊物表的「类型」列，勾选后纳入回溯扫描范围：</p>
+      {% set cur = cfg.venues.categories or [] %}
+      {% for c in all_categories %}
+      <label style="margin-right:16px; display:inline-block; margin-bottom:6px">
+        <input type="checkbox" name="categories" value="{{ c }}" {{ 'checked' if c in cur }}> {{ c }}</label>
+      {% endfor %}
+    </div>
+
+    <div class="card" style="background:#f8f9fd; box-shadow:none">
+      <h3>筛选关键词</h3>
+      <div style="display:grid; grid-template-columns:1fr 1fr; gap:16px">
+        <div><p class="muted" style="margin-top:0"><b>模态关键词</b>（每行一个）</p>
+          <textarea name="modality" rows="9">{{ (cfg.keywords.modality or []) | join('\n') }}</textarea></div>
+        <div><p class="muted" style="margin-top:0"><b>安全关键词</b>（每行一个）</p>
+          <textarea name="safety" rows="9">{{ (cfg.keywords.safety or []) | join('\n') }}</textarea></div>
+      </div>
+    </div>
+
+    <div class="card" style="background:#f8f9fd; box-shadow:none">
+      <h3>定时与扫描</h3>
+      <p>
+        <label><input type="checkbox" name="schedule_enabled" {{ 'checked' if cfg.schedule.enabled }}>
+          <b>启用定时抓取</b></label>　每天
+        <input type="number" name="hour" min="0" max="23" style="width:64px"
+          value="{{ cfg.schedule.hour or 9 }}"> 时
+        <input type="number" name="minute" min="0" max="59" style="width:64px"
+          value="{{ cfg.schedule.minute or 30 }}"> 分，
+        每次抓最近 <input type="number" name="days" min="1" style="width:64px"
+          value="{{ cfg.fetch.days or 3 }}"> 天
+      </p>
+      <p><b>回溯扫描</b>：最近 <input type="number" name="years" min="1" max="10"
+        style="width:64px" value="{{ cfg.scan.years or 2 }}"> 年</p>
+      <p>
+        <label><input type="checkbox" name="llm_enabled" {{ 'checked' if cfg.llm.enabled }}>
+          <b>启用 LLM 精筛</b></label>　入选阈值
+        <input type="number" name="threshold" min="0" max="10" style="width:64px"
+          value="{{ cfg.llm.threshold or 6 }}"> 分
+      </p>
+    </div>
+
+    <p class="muted">当前主题桶：{{ topics | join('、') }}（在 config.yaml 的 topics 段编辑）</p>
+    <button type="submit">💾 保存配置</button>
+  </form>
+</div>
+{% endblock %}

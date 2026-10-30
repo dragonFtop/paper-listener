@@ -1,0 +1,148 @@
+{% extends "base.html" %}
+{% block title %}仪表盘 - 论文监听器{% endblock %}
+{% block content %}
+<div class="stat-grid">
+  <div class="stat"><div class="num">{{ stats.total }}</div><div class="lbl">库内论文总数</div></div>
+  <div class="stat"><div class="num">{{ stats.venue_papers }}</div><div class="lbl">重点期刊 / 会议论文</div></div>
+  <div class="stat"><div class="num">{{ stats.arxiv_papers }}</div><div class="lbl">arXiv 预印本</div></div>
+  <div class="stat"><div class="num" style="font-size:17px; line-height:32px">{{ next_run }}</div>
+    <div class="lbl">下次定时抓取{% if last_daily %}｜上次 {{ last_daily.started_at[:16] }}{% endif %}</div></div>
+</div>
+
+{% if deadlines %}
+<div class="card">
+  <h3>近期会议截稿</h3>
+  {% for v, d in deadlines %}
+  <div class="deadline-item">
+    <span><span class="tag">{{ v.abbr }}</span> <span class="muted">{{ v.category }}</span></span>
+    <span>约 <b>{{ d.isoformat() }}</b> 截稿 <span class="muted">（{{ v.ddl_text }}）</span></span>
+  </div>
+  {% endfor %}
+</div>
+{% endif %}
+
+<div class="card">
+  <h3>主题分布</h3>
+  {% set maxc = stats.by_topic | map(attribute=1) | max | default(1) %}
+  {% for name, count in stats.by_topic %}
+  <div class="bar-row">
+    <span class="bar-label">{{ name }}</span>
+    <div class="bar-track"><div class="bar" style="width: {{ (100 * count / maxc) | round(1) }}%"></div></div>
+    <span class="bar-num">{{ count }}</span>
+  </div>
+  {% endfor %}
+</div>
+
+<div class="card">
+  <div class="toolbar">
+    <h3 style="margin:0">筛选浏览</h3>
+    <form method="post" action="/run-now"><button type="submit" id="runBtn">⚡ 立即抓取一次</button></form>
+  </div>
+  <div id="progress" class="muted" style="display:none"></div>
+  <div class="progress-outer" id="pouter" style="display:none">
+    <div class="progress-inner" id="bar"></div>
+  </div>
+  <form method="get" class="filter-bar" style="margin-top:12px">
+    <span class="muted">主题</span>
+    <select name="topic" onchange="this.form.submit()">
+      <option value="">全部</option>
+      {% for t in topics %}<option value="{{ t }}" {{ 'selected' if t == filter_topic }}>{{ t }}</option>{% endfor %}
+    </select>
+    <span class="muted">刊物</span>
+    <select name="venue" onchange="this.form.submit()">
+      <option value="">全部</option>
+      {% for v in venues %}<option value="{{ v }}" {{ 'selected' if v == filter_venue }}>{{ v }}</option>{% endfor %}
+    </select>
+    {% if filter_topic or filter_venue %}<a href="/" class="muted">清除筛选</a>{% endif %}
+  </form>
+</div>
+
+<div class="card">
+  <h3>重点期刊 / 会议论文<span class="muted" style="font-weight:400">（命中刊物表，共 {{ venue_papers | length }} 篇）</span></h3>
+  {% if not venue_papers %}
+  <p class="muted">暂无数据——点「立即抓取一次」，或到「两年扫描」做历史回溯。</p>
+  {% else %}
+  <table>
+    <thead><tr><th style="width:95px">日期</th><th>标题</th><th style="width:200px">刊物</th>
+      <th style="width:150px">主题</th><th style="width:55px">评分</th></tr></thead>
+    <tbody>
+    {% for p in venue_papers %}
+    <tr>
+      <td class="muted" style="white-space:nowrap">{{ p.published[:10] }}</td>
+      <td><a href="{{ p.url }}" target="_blank">{{ p.title }}</a>
+        {% if p.reason %}<div class="muted" style="margin-top:2px">{{ p.reason }}</div>{% endif %}</td>
+      <td><span class="tag">{{ p.venue_tag }}</span>
+        {% set k = kind_map.get(p.venue_tag) %}
+        {% if k %}<span class="tag {{ 'journal' if k == '期刊' else 'conf' }}">{{ k }}</span>{% endif %}
+        <div class="muted">{{ p.source[:42] }}</div></td>
+      <td>{% if p.topic %}<span class="tag gray">{{ p.topic }}</span>{% endif %}</td>
+      <td>{{ p.score | round(0) if p.score is not none else '—' }}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</div>
+
+<div class="card">
+  <h3>arXiv 预印本<span class="muted" style="font-weight:400">（未正式见刊，共 {{ papers | length }} 篇）</span></h3>
+  {% if not papers %}
+  <p class="muted">暂无数据。</p>
+  {% else %}
+  <table>
+    <thead><tr><th style="width:95px">日期</th><th>标题</th><th style="width:200px">来源</th>
+      <th style="width:150px">主题</th><th style="width:55px">评分</th></tr></thead>
+    <tbody>
+    {% for p in papers %}
+    <tr>
+      <td class="muted" style="white-space:nowrap">{{ p.published[:10] }}</td>
+      <td><a href="{{ p.url }}" target="_blank">{{ p.title }}</a>
+        {% if p.reason %}<div class="muted" style="margin-top:2px">{{ p.reason }}</div>{% endif %}</td>
+      <td><span class="muted">{{ p.source[:42] }}</span></td>
+      <td>{% if p.topic %}<span class="tag gray">{{ p.topic }}</span>{% endif %}</td>
+      <td>{{ p.score | round(0) if p.score is not none else '—' }}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</div>
+
+<script>
+// 轮询后台任务状态：抓取进行中显示进度条并禁用按钮
+let sawRunning = false;  // 只有本页面观察到任务运行过，完成后才自动刷新
+async function poll() {
+  try {
+    const r = await fetch('/api/status');
+    const j = await r.json();
+    const el = document.getElementById('progress');
+    const outer = document.getElementById('pouter');
+    const bar = document.getElementById('bar');
+    const btn = document.getElementById('runBtn');
+    if (j.running) {
+      sawRunning = true;
+      el.style.display = ''; outer.style.display = '';
+      el.textContent = '后台任务进行中：' + j.stage +
+        (j.total ? ` ${j.done} / ${j.total}` : '');
+      el.className = '';
+      bar.style.width = (j.total ? Math.round(100 * j.done / j.total) : 30) + '%';
+      btn.disabled = true;
+      setTimeout(poll, 1500);
+    } else if (j.stage === '完成' || j.stage === '失败') {
+      if (sawRunning && !j.error) {
+        el.style.display = ''; el.className = 'ok';
+        el.textContent = '✓ 抓取完成，正在刷新…';
+        outer.style.display = ''; bar.style.width = '100%';
+        setTimeout(() => location.reload(), 1200);
+      } else if (j.error) {
+        el.style.display = ''; outer.style.display = 'none';
+        el.textContent = '✗ 上次任务失败：' + j.error;
+        el.className = 'err';
+      }
+      btn.disabled = false;
+    }
+  } catch (e) { /* 网络异常时静默，下轮重试 */ }
+}
+poll();
+</script>
+{% endblock %}
