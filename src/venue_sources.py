@@ -81,9 +81,15 @@ def resolve_source_ids(full_name: str, abbr: str = "", mailto: str = "") -> list
 
 
 def monitored_venues(cfg: dict) -> list[Venue]:
-    """按 venues.categories 过滤刊物表；未配置类别时返回全部。"""
+    """监控刊物：venues.selected（简称，可多选）优先，否则按 venues.categories 过滤。
+
+    两者都为空时返回刊物表全部条目。
+    """
     venue_cfg = cfg.get("venues", {})
     venues = load_venues(Path(venue_cfg.get("file", "重要期刊会议时间表.xlsx")))
+    selected = venue_cfg.get("selected") or []
+    if selected:
+        return [v for v in venues if v.abbr in selected]
     cats = venue_cfg.get("categories") or []
     if cats:
         venues = [v for v in venues if v.category in cats]

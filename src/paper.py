@@ -45,6 +45,7 @@ class Paper:
     reason: str = ""             # LLM 给出的一句话理由
     venue_tag: str = ""          # 命中的重点期刊/会议简称，如 "CVPR"；未命中为空
     topic: str = ""              # 主题分类（规则或 LLM 归类），未分类为空
+    abstract_zh: str = ""        # 摘要中文译文（翻译失败时为空，回退英文）
 
     @property
     def key(self) -> str:

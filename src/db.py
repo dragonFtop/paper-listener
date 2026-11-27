@@ -33,6 +33,12 @@ CREATE TABLE IF NOT EXISTS scans (
     finished_at TEXT DEFAULT '',
     stats       TEXT DEFAULT ''      -- JSON
 );
+CREATE TABLE IF NOT EXISTS llm_cache (
+    hash       TEXT PRIMARY KEY,     -- 主题提示+标题+摘要的指纹
+    score      REAL,
+    reason     TEXT DEFAULT '',
+    created_at TEXT DEFAULT ''
+);
 """
 
 
@@ -112,6 +118,27 @@ def last_scan(conn: sqlite3.Connection, scan_type: str | None = None) -> dict | 
     return d
 
 
+def recent_scans(conn: sqlite3.Connection, limit: int = 14,
+                 scan_type: str | None = "daily") -> list[dict]:
+    """最近若干次扫描记录（新→旧），stats 已解析为 dict。"""
+    if scan_type:
+        rows = conn.execute(
+            "SELECT * FROM scans WHERE type=? ORDER BY id DESC LIMIT ?",
+            (scan_type, limit)).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT * FROM scans ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+    out = []
+    for r in rows:
+        d = dict(r)
+        try:
+            d["stats"] = json.loads(d.get("stats") or "{}")
+        except json.JSONDecodeError:
+            d["stats"] = {}
+        out.append(d)
+    return out
+
+
 def _rows_to_papers(rows) -> list[dict]:
     out = []
     for r in rows:
@@ -155,6 +182,16 @@ def count_papers(conn: sqlite3.Connection, topic: str = "", venue: str = "") -> 
     return conn.execute(sql, args).fetchone()["c"]
 
 
+def papers_since(conn: sqlite3.Connection, since_iso: str,
+                 limit: int = 5000) -> list[dict]:
+    """取 first_seen >= since_iso 的论文（周报汇总用），按发布时间倒序。"""
+    rows = conn.execute(
+        "SELECT * FROM papers WHERE first_seen >= ? "
+        "ORDER BY published DESC, first_seen DESC LIMIT ?",
+        (since_iso, limit)).fetchall()
+    return _rows_to_papers(rows)
+
+
 def stats_all(conn: sqlite3.Connection) -> dict:
     """全库统计：总量、按主题/刊物/月份计数（均按数量降序）。"""
     total = conn.execute("SELECT COUNT(*) c FROM papers").fetchone()["c"]
@@ -186,6 +223,47 @@ def update_topics(conn: sqlite3.Connection, updates: dict[str, str]) -> int:
                      [(t, k) for k, t in updates.items()])
     conn.commit()
     return len(updates)
+
+
+def cache_get(conn: sqlite3.Connection,
+              hashes: list[str]) -> dict[str, tuple[float, str]]:
+    """按指纹批量取 LLM 打分缓存。"""
+    if not hashes:
+        return {}
+    out: dict[str, tuple[float, str]] = {}
+    for i in range(0, len(hashes), 500):        # 避免 SQLite 变量上限
+        chunk = hashes[i:i + 500]
+        ph = ",".join("?" * len(chunk))
+        rows = conn.execute(
+            f"SELECT hash, score, reason FROM llm_cache WHERE hash IN ({ph})",
+            chunk).fetchall()
+        for r in rows:
+            if r["score"] is not None:
+                out[r["hash"]] = (float(r["score"]), r["reason"] or "")
+    return out
+
+
+def cache_put(conn: sqlite3.Connection,
+              items: list[tuple[str, float, str]]) -> None:
+    """写入打分缓存：[(hash, score, reason)]。"""
+    if not items:
+        return
+    now = datetime.now().isoformat(timespec="seconds")
+    conn.executemany(
+        "INSERT OR REPLACE INTO llm_cache (hash, score, reason, created_at) "
+        "VALUES (?,?,?,?)",
+        [(h, s, r, now) for h, s, r in items])
+    conn.commit()
+
+
+def cache_purge(conn: sqlite3.Connection, days: int = 30) -> int:
+    """清理超过 N 天的缓存，防止无限增长。"""
+    from datetime import timedelta
+    cutoff = (datetime.now() - timedelta(days=max(1, days))).isoformat(timespec="seconds")
+    cur = conn.execute("DELETE FROM llm_cache WHERE created_at != '' AND created_at < ?",
+                       (cutoff,))
+    conn.commit()
+    return cur.rowcount
 
 
 def papers_for_refine(conn: sqlite3.Connection, limit: int = 300) -> list[Paper]:

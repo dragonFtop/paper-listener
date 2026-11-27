@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import time
 import xml.etree.ElementTree as ET
-from datetime import date, timedelta
+from datetime import datetime, timezone
 
 import requests
 
@@ -58,11 +58,18 @@ def _parse_feed(xml_text: str) -> list[Paper]:
     return papers
 
 
-def fetch(categories: list[str], days: int, max_results: int = 1000) -> list[Paper]:
-    end = date.today()
-    start = end - timedelta(days=days)
+def _utc_stamp(dt: datetime) -> str:
+    """arXiv 的 submittedDate 使用 UTC；本地时间先转换再格式化（分钟级）。"""
+    if dt.tzinfo is not None:
+        dt = dt.astimezone(timezone.utc)
+    return dt.strftime("%Y%m%d%H%M")
+
+
+def fetch(categories: list[str], start: datetime, end: datetime,
+          max_results: int = 1000) -> list[Paper]:
     cat_query = " OR ".join(f"cat:{c}" for c in categories)
-    query = f"({cat_query}) AND submittedDate:[{start:%Y%m%d}0000 TO {end:%Y%m%d}2359]"
+    query = (f"({cat_query}) AND "
+             f"submittedDate:[{_utc_stamp(start)} TO {_utc_stamp(end)}]")
 
     papers: list[Paper] = []
     start_idx = 0
@@ -97,5 +104,6 @@ def fetch(categories: list[str], days: int, max_results: int = 1000) -> list[Pap
             break
         start_idx += len(entries)
         time.sleep(3)  # 遵守 arXiv 限速
-    print(f"  [arxiv] 抓取 {len(papers)} 篇（分类 {','.join(categories)}，近 {days} 天）")
+    print(f"  [arxiv] 抓取 {len(papers)} 篇（分类 {','.join(categories)}，"
+          f"窗口 {start:%m-%d %H:%M}~{end:%m-%d %H:%M}）")
     return papers

@@ -1,6 +1,14 @@
 fetch:
-  days: 3
   max_results_per_source: 1000
+window:
+  paper:                 # 论文检索窗口：默认 前一天 08:00 → 今天 08:00
+    anchor_hour: 8
+    lookback_hours: 24   # 可设 72 / 168 等，最长 720（30 天）
+    max_backfill_days: 30  # 停机补偿上限
+  news:                  # 新闻窗口，独立配置（新闻链路启用后生效）
+    anchor_hour: 8
+    lookback_hours: 24
+    max_backfill_days: 7
 sources:
   arxiv:
     enabled: true
@@ -24,7 +32,26 @@ sources:
     - vision language model adversarial
     - text-to-image model safety
     - multimodal guardrail
-keywords:
+  news:
+    enabled: true
+    max_per_feed: 8      # 单源单次最多保留条数
+    timeout: 20
+    keywords: []         # 留空=不过滤（源检索式已足够聚焦）；填入后标题/摘要需命中任一
+    feeds:
+    - name: Hacker News · AI safety
+      url: https://hnrss.org/newest?q=AI%20safety
+    - name: Hacker News · multimodal
+      url: https://hnrss.org/newest?q=multimodal
+    - name: Hacker News · LLM security
+      url: https://hnrss.org/newest?q=LLM%20security
+    - name: 量子位
+      url: https://www.qbitai.com/feed
+    # 以下源需可访问境外网络，按部署环境酌情启用
+    # - name: Google News
+    #   url: https://news.google.com/rss/search?q=multimodal+AI+safety&hl=en-US&gl=US&ceid=US:en
+    # - name: OpenAI News
+    #   url: https://openai.com/news/rss.xml
+keywords:              # 组名可自定义，组间 AND、组内 OR；只留一个组也行
   modality:
   - multimodal
   - multi-modal
@@ -108,13 +135,23 @@ topics:
   - synthetic media
   - AI-generated
   - generated content detection
+research:                 # 研究主题画像：换主题只改这里，无需改代码
+  name: AI 多模态安全
+  description: 多模态 AI 系统（视觉语言模型 VLM/MLLM、文生图/文生视频模型、音视频模型等）的安全、对齐与防护。
+  relevant: 针对多模态模型的越狱/对抗攻击与防御、多模态安全对齐、护栏与内容审核、有害内容生成、红队测试、多模态场景特有的隐私/后门/鲁棒性问题、AI 生成内容检测（如 deepfake）。
+  irrelevant: 纯文本或纯图像的单模态安全；只有多模态能力而没有安全视角的论文。
+  topic_hint: ''          # 本期额外关注点，可选，会追加进打分提示
 llm:
   enabled: true
-  base_url: https://api.openai.com/v1
-  model: gpt-4o-mini
-  api_key_env: OPENAI_API_KEY
+  base_url: https://api.deepseek.com/v1   # DeepSeek（OpenAI 兼容）
+  model: deepseek-flash
+  api_key_env: OPENAI_API_KEY             # 密钥从环境变量读取，不写进本文件
   threshold: 6
-  abstract_max_chars: 2000
+  summary_chars: 240      # 打分时摘要截断长度（省 token）
+  batch_size: 25          # 每请求打分篇数
+  token_budget_daily: 30000  # 每日 token 上限，超限后剩余论文保留不打分
+  cache_days: 30          # 打分缓存保留天数
+  abstract_max_chars: 2000  # 主题精修（scan 回溯）时的摘要长度
   workers: 4
 venues:
   enabled: true
@@ -123,20 +160,67 @@ venues:
   categories:
   - 网络与信息安全
   - 人工智能
+  selected: []           # 论文抓取刊物简称（可多选）；空 = 按 categories 过滤
   restrict_daily: true   # 日常抓取的 OpenAlex 检索限定在上述刊物内（arXiv 预印本不受限）
 output:
   dir: output
   abstract_excerpt_chars: 400
+  news_excerpt_chars: 200
+translate:                # 摘要中译：只翻最终入选论文，失败保留英文
+  enabled: true
+  provider: auto          # auto（有 key 用 LLM，否则 MyMemory）/ llm / mymemory / none
+  target: zh-CN
+  max_chars: 400          # 每条摘要翻译长度上限
+  batch_size: 8           # LLM 翻译每请求条数
+  email: ''               # MyMemory 可选：填邮箱提升每日免费额度
+  timeout: 15
+  delay: 0.2              # MyMemory 相邻请求间隔（秒）
+mail:
+  enabled: false          # 填好账号与收件人后改为 true
+  host: smtp.qq.com
+  port: 465
+  ssl: true               # 465 用 SSL；587 改为 ssl: false + starttls: true
+  starttls: false
+  user: ''                # 发件邮箱，如 xxx@qq.com
+  password_env: SMTP_PASSWORD   # 授权码放环境变量，不写进配置文件
+  from_name: 论文监听器
+  to: []                  # 收件人列表，如 ["me@example.com"]
+  cc: []
+  subject_prefix: '[论文日报]'
+  weekly_subject_prefix: '[论文周报]'
+  alert_on_failure: true               # 抓取/周报失败时发送告警邮件
+  alert_prefix: '[论文监听器告警]'
+  send_when_empty: false  # 当天无新内容时是否仍发送
+  timeout: 30
 state:
   seen_file: state/seen.json
   db_file: state/papers.db
   venue_sources_cache: state/venue_sources.json
+  last_run_file: state/last_run.json   # 记录上次成功运行时间，用于停机补偿
+  news_last_run_file: state/last_run_news.json  # 新闻单独抓取的上次成功时间
+  news_archive_file: state/news_archive.jsonl  # 新闻本地归档，供周报汇总
+  token_usage_file: state/token_usage.json     # 每日 LLM token 用量
+
+logging:
+  file: logs/app.log   # 运行日志（含各数据源失败信息），超 5MB 自动轮转
+weekly:
+  enabled: true
+  days: 7               # 汇总最近 N 天
+  top_per_topic: 5      # 每主题精选条数
+  news_top: 10          # 本周动态条数
+  dir: output/weekly
 schedule:
   enabled: true
   hour: 9
   minute: 30
+  weekly:               # Web 端内置周报定时（生产建议用 systemd timer）
+    enabled: true
+    weekday: mon
+    hour: 9
+    minute: 45
 scan:
-  years: 2
+  start: ''        # 回溯起点 YYYY-MM（含当月），留空 = 最近 24 个月
+  end: ''          # 回溯终点 YYYY-MM（含当月），留空 = 今天
   max_results: 20000
   llm_refine_limit: 300
 web:

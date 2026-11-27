@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -13,6 +13,7 @@ from src.paper import (Paper, arxiv_id_from_doi, normalize_doi,
 from src.pipeline import _compile_terms, dedup, keyword_filter
 from src.venues import (Venue, _next_ddl, _parse_ddl, load_venues,
                         match_venue, upcoming_deadlines)
+from src.window import Window
 
 XLSX = Path(__file__).resolve().parent.parent / "重要期刊会议时间表.xlsx"
 
@@ -118,12 +119,185 @@ def test_write_digest_with_badges_and_deadlines(tmp_path):
     p = Paper(title="A Paper", url="http://x", source="IEEE S&P",
               score=8.0, reason="相关", venue_tag="S&P", abstract="abs")
     v = Venue("会议", "人工智能", "ICLR", "ICLR", ddl_text="每年 9 月底 前后")
-    path = write_digest([p], {"抓取": 1, "最终入选": 1}, days=3,
+    win = Window(datetime(2026, 11, 26, 8), datetime(2026, 11, 27, 8))
+    path = write_digest([p], {"抓取": 1, "最终入选": 1}, window=win,
                         out_cfg={"dir": str(tmp_path)},
                         deadlines=[(v, date(2026, 9, 25))])
     text = path.read_text(encoding="utf-8")
+    assert "检索窗口" in text
     assert "近期会议截稿提醒" in text and "ICLR" in text
     assert "`score: 8`" in text and "`重点刊物: S&P`" in text
+
+
+# ---------- window.py ----------
+
+def test_default_window_aligned_to_anchor():
+    from src.window import resolve
+    cfg = {"window": {"paper": {"anchor_hour": 8, "lookback_hours": 24}}}
+    w = resolve(cfg, now=datetime(2026, 11, 27, 8, 20))
+    assert w.start == datetime(2026, 11, 26, 8, 0)
+    assert w.end == datetime(2026, 11, 27, 8, 0)
+    assert w.hours == 24
+
+
+def test_window_before_anchor_rolls_back():
+    from src.window import resolve
+    cfg = {"window": {"paper": {"anchor_hour": 8, "lookback_hours": 24}}}
+    w = resolve(cfg, now=datetime(2026, 11, 27, 7, 50))
+    assert w.end == datetime(2026, 11, 26, 8, 0)
+    assert w.start == datetime(2026, 11, 25, 8, 0)
+
+
+def test_backfill_extends_window_and_caps():
+    from src.window import resolve
+    cfg = {"window": {"paper": {"anchor_hour": 8, "lookback_hours": 24,
+                                "max_backfill_days": 10}}}
+    now = datetime(2026, 11, 27, 8, 20)
+    # 停机 7 天：起点前移到上次运行前 1 小时
+    w = resolve(cfg, now=now, last_success=datetime(2026, 11, 20, 9, 0))
+    assert w.start == datetime(2026, 11, 20, 8, 0)
+    # 停机过久：最多回补 10 天
+    w2 = resolve(cfg, now=now, last_success=datetime(2026, 1, 1, 9, 0))
+    assert w2.start == datetime(2026, 11, 17, 8, 0)
+
+
+def test_window_contains_handles_granularity():
+    from src.window import Window as W
+    w = W(datetime(2026, 11, 26, 8), datetime(2026, 11, 27, 8))
+    assert w.contains("2026-11-26")
+    assert w.contains("2026-11-27")
+    assert not w.contains("2026-11-25")
+    assert w.contains("2026")                       # 仅年份：保留
+    assert w.contains("")                           # 空值：保留
+    assert w.contains("2026-11-26T09:00:00")
+    assert not w.contains("2026-11-26T07:59:00")
+
+
+# ---------- sources/rss.py ----------
+
+RSS_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel><title>Feed</title>
+  <item>
+    <title>Multimodal model news &amp; notes</title>
+    <link>https://example.com/a</link>
+    <description>&lt;p&gt;Hello &lt;b&gt;world&lt;/b&gt;&lt;/p&gt;</description>
+    <pubDate>Thu, 26 Nov 2026 23:30:00 +0000</pubDate>
+  </item>
+</channel></rss>"""
+
+ATOM_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <entry>
+    <title>Atom entry</title>
+    <link href="https://example.com/b"/>
+    <summary>Summary text</summary>
+    <updated>2026-11-27T01:00:00Z</updated>
+  </entry>
+</feed>"""
+
+
+def test_parse_rss_item():
+    from src.sources.rss import parse_feed
+    items = parse_feed(RSS_XML, "Google News")
+    assert len(items) == 1
+    it = items[0]
+    assert it.title == "Multimodal model news & notes"
+    assert it.abstract == "Hello world"          # HTML 标签被清洗
+    assert it.url == "https://example.com/a"
+    assert it.source == "Google News"
+    assert it.published.startswith("2026-11-26T23:30:00")
+
+
+def test_parse_atom_entry():
+    from src.sources.rss import parse_feed
+    items = parse_feed(ATOM_XML, "Blog")
+    assert len(items) == 1
+    assert items[0].title == "Atom entry"
+    assert items[0].url == "https://example.com/b"
+    assert items[0].published.startswith("2026-11-27T01:00:00")
+
+
+def test_news_window_filters_by_time():
+    from src.sources.rss import parse_feed
+    it = parse_feed(RSS_XML, "x")[0]
+    w = Window(datetime(2026, 11, 26, 8, tzinfo=timezone.utc),
+               datetime(2026, 11, 27, 8, tzinfo=timezone.utc))
+    assert w.contains(it.published)
+
+
+def test_write_digest_includes_news(tmp_path):
+    win = Window(datetime(2026, 11, 26, 8), datetime(2026, 11, 27, 8))
+    n = Paper(title="News Title", url="http://n", source="HN",
+              abstract="news abstract", published="2026-11-26T10:00:00+00:00")
+    path = write_digest([], {"新闻入选": 1}, win,
+                        {"dir": str(tmp_path)}, news=[n])
+    text = path.read_text(encoding="utf-8")
+    assert "## 新闻与资讯" in text
+    assert "[News Title](http://n)" in text and "news abstract" in text
+
+
+# ---------- mailer.py ----------
+
+def test_render_html_basic():
+    from src.mailer import render_html
+    md = ("# 标题\n\n## 小节\n\n"
+          "- **[链接](https://x)** ｜ 来源\n  摘要 <b>\n\n---\n")
+    html = render_html(md)
+    assert "<h1" in html and "标题" in html
+    assert '<a href="https://x"' in html
+    assert "<li" in html and "摘要" in html
+    assert "<hr" in html
+    assert "&lt;b&gt;" in html          # HTML 被转义
+
+
+def test_build_message_has_plain_and_html():
+    from src.mailer import build_message
+    cfg = {"user": "a@x.com", "to": ["b@y.com"], "cc": [], "from_name": "T"}
+    msg, rcpts = build_message(cfg, "[D] s", "# Hi\n\nbody")
+    assert msg["Subject"] == "[D] s"
+    assert rcpts == ["b@y.com"]
+    parts = [p.get_content_type() for p in msg.walk()]
+    assert "text/plain" in parts and "text/html" in parts
+
+
+def test_build_message_requires_recipient():
+    from src.mailer import build_message
+    with pytest.raises(RuntimeError):
+        build_message({"user": "a@x.com", "to": []}, "s", "t")
+
+
+def test_send_report_with_fake_smtp(tmp_path, monkeypatch):
+    import src.mailer as m
+    sent = {}
+
+    class FakeSMTP:
+        def __init__(self, host, port, timeout=None):
+            sent["host"] = host
+
+        def ehlo(self):
+            pass
+
+        def login(self, user, password):
+            sent["login"] = (user, password)
+
+        def send_message(self, msg, to_addrs=None):
+            sent["msg"] = msg
+            sent["rcpt"] = to_addrs
+
+        def quit(self):
+            pass
+
+    monkeypatch.setattr(m.smtplib, "SMTP_SSL", FakeSMTP)
+    monkeypatch.setenv("SMTP_PASSWORD", "pw")
+    p = tmp_path / "d.md"
+    p.write_text("# Hi", encoding="utf-8")
+    cfg = {"host": "smtp.x.com", "port": 465, "ssl": True, "user": "a@x.com",
+           "to": ["b@y.com"], "cc": [], "from_name": "T"}
+    m.send_report(cfg, p, "2026-11-27", 2, 3)
+    assert sent["host"] == "smtp.x.com"
+    assert sent["login"] == ("a@x.com", "pw")
+    assert sent["rcpt"] == ["b@y.com"]
+    assert "论文 2 / 新闻 3" in sent["msg"].get("Subject")
 
 
 # ---------- topics.py ----------
@@ -283,3 +457,311 @@ def test_crossref_clean_abstract_and_date():
     assert _date_parts(msg) == "2026-03-05"
     assert _date_parts({"issued": {"date-parts": [[2025]]}}) == "2025-01-01"
     assert _date_parts({}) == ""
+
+
+# ---------- news_archive.py / weekly.py ----------
+
+def test_news_archive_append_and_window(tmp_path):
+    from src.news_archive import append, load_since
+    arch = tmp_path / "news.jsonl"
+    n = Paper(title="News A", url="http://n", source="量子位",
+              published="2026-11-27T01:00:00+00:00")
+    assert append(arch, [n]) == 1
+    assert append(arch, []) == 0
+    assert len(load_since(arch, "2000-01-01T00:00:00")) == 1
+    assert load_since(arch, "2999-01-01T00:00:00") == []
+
+
+def test_weekly_generates_markdown(tmp_path):
+    from src import db, news_archive
+    from src.weekly import run, week_label
+
+    db_path = tmp_path / "p.db"
+    conn = db.connect(db_path)
+    db.upsert_papers(conn, [
+        Paper(title="Paper A", doi="10.1/a", url="http://a",
+              published="2026-11-26", source="IEEE S&P",
+              topic="越狱攻击与防御", score=8.0, reason="相关"),
+        Paper(title="Paper B", doi="10.1/b", url="http://b",
+              published="2026-11-25", source="arXiv (cs.CR)",
+              topic="安全对齐与护栏", score=6.0),
+    ])
+    conn.close()
+
+    arch = tmp_path / "news.jsonl"
+    news_archive.append(arch, [Paper(
+        title="News A", url="http://n", source="量子位",
+        published="2026-11-27T01:00:00+00:00", abstract="动态摘要")])
+
+    cfg = {
+        "state": {"db_file": str(db_path), "news_archive_file": str(arch)},
+        "weekly": {"days": 7, "dir": str(tmp_path / "out")},
+        "mail": {"enabled": False},
+    }
+    now = datetime.now()
+    path = run(cfg, now=now)
+    text = path.read_text(encoding="utf-8")
+
+    assert path.name == f"{week_label(now)}.md"
+    assert "本周概览" in text and "主题精选" in text
+    assert "Paper A" in text and "越狱攻击与防御" in text
+    assert "News A" in text and "本周动态" in text
+    assert "未调用 LLM" in text
+
+
+# ---------- 主题自选 / 粗筛兼容 ----------
+
+def test_keyword_filter_accepts_flat_list():
+    from src.pipeline import keyword_filter
+    a = Paper(title="LLM agent planning", abstract="...")
+    b = Paper(title="Cooking recipes", abstract="...")
+    assert keyword_filter([a, b], ["llm agent"]) == [a]
+    assert keyword_filter([a, b], []) == [a, b]
+    assert keyword_filter([a, b], {"x": []}) == [a, b]   # 空组不生效
+
+
+def test_build_system_prompt_uses_research_cfg():
+    from src.llm import DEFAULT_RESEARCH, build_system_prompt
+    assert DEFAULT_RESEARCH["name"] in build_system_prompt()
+    custom = {"name": "AI 智能体安全", "relevant": "工具调用越权"}
+    prompt = build_system_prompt(custom, topic_hint="MCP 协议")
+    assert "AI 智能体安全" in prompt and "工具调用越权" in prompt
+    assert "MCP 协议" in prompt
+
+
+# ---------- 批量打分与缓存 ----------
+
+def test_judge_batch_parses_json_array(monkeypatch):
+    import src.llm as llm_mod
+    captured = {}
+
+    class FakeResp:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {
+                "choices": [{"message": {"content":
+                    '```json\n[{"i":0,"score":8,"reason":"相关"},'
+                    '{"i":1,"score":3,"reason":"无关"}]\n```'}}],
+                "usage": {"total_tokens": 321},
+            }
+
+    def fake_post(*a, **kw):
+        captured["body"] = kw.get("json")
+        return FakeResp()
+
+    monkeypatch.setattr(llm_mod.requests, "post", fake_post)
+    items = [Paper(title="A", abstract="x" * 1000), Paper(title="B", abstract="y")]
+    out, tokens = llm_mod._judge_batch(items, "sys", "http://x/v1", "k", "m", 240)
+    assert out[0] == (8.0, "相关") and out[1] == (3.0, "无关")
+    assert tokens == 321
+    user = captured["body"]["messages"][1]["content"]
+    assert "x" * 240 in user and "x" * 241 not in user   # 摘要按配置截断
+
+
+def test_llm_cache_roundtrip(tmp_path):
+    from src.db import cache_get, cache_put, cache_purge, connect
+    conn = connect(tmp_path / "t.db")
+    cache_put(conn, [("h1", 7.0, "相关"), ("h2", 3.0, "无关")])
+    got = cache_get(conn, ["h1", "h2", "h3"])
+    assert got["h1"] == (7.0, "相关") and got["h2"] == (3.0, "无关")
+    assert "h3" not in got
+    assert cache_purge(conn, days=30) == 0        # 刚写入不过期
+    conn.close()
+
+
+def test_score_and_filter_batches_and_caches(tmp_path, monkeypatch):
+    import src.llm as llm_mod
+
+    calls = []
+
+    def fake_judge(items, system_prompt, base_url, api_key, model,
+                   summary_chars, retries=2):
+        calls.append(len(items))
+        return ({i: (9.0, "相关") for i in range(len(items))}, 100)
+
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    monkeypatch.setattr(llm_mod, "_judge_batch", fake_judge)
+    papers = [Paper(title=f"P{i}", abstract="abs" * 500) for i in range(60)]
+    cfg = {"threshold": 6, "batch_size": 25, "summary_chars": 240,
+           "cache_db": str(tmp_path / "c.db"),
+           "token_usage_file": str(tmp_path / "usage.json"),
+           "token_budget_daily": 100000}
+
+    st: dict = {}
+    kept = llm_mod.score_and_filter(papers, cfg, stats=st)
+    assert len(kept) == 60
+    assert calls == [25, 25, 10]                  # 3 批，而不是 60 次请求
+    assert all(p.score == 9.0 for p in kept)
+    assert st["LLM打分"] == 60 and st["token本次"] == 300
+
+    # 第二次全部命中缓存，不再请求
+    calls.clear()
+    papers2 = [Paper(title=f"P{i}", abstract="abs" * 500) for i in range(60)]
+    st2: dict = {}
+    llm_mod.score_and_filter(papers2, cfg, stats=st2)
+    assert calls == []
+    assert all(p.score == 9.0 for p in papers2)
+    assert st2["LLM缓存命中"] == 60 and st2["token本次"] == 0
+
+
+# ---------- 摘要中译 ----------
+
+def test_translate_mymemory_parses(monkeypatch):
+    import src.translate as tr
+
+    class FakeResp:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"responseData": {"translatedText": "中文译文 &amp; 更多"},
+                    "quotaFinished": False}
+
+    monkeypatch.setattr(tr.requests, "get", lambda *a, **kw: FakeResp())
+    out = tr.translate_texts(["English abstract"], {"provider": "mymemory", "delay": 0})
+    assert out == ["中文译文 & 更多"]
+
+
+def test_translate_keeps_original_on_error(monkeypatch):
+    import src.translate as tr
+
+    def boom(*a, **kw):
+        raise OSError("network down")
+
+    monkeypatch.setattr(tr.requests, "get", boom)
+    out = tr.translate_texts(["keep me"], {"provider": "mymemory", "delay": 0})
+    assert out == ["keep me"]
+
+
+def test_attach_translations_sets_field(monkeypatch):
+    import src.translate as tr
+    monkeypatch.setattr(tr, "translate_texts",
+                        lambda texts, cfg, llm=None: [f"译:{t}" for t in texts])
+    p = Paper(title="T", abstract="abc")
+    assert tr.attach_translations([p], {"enabled": True}) == 1
+    assert p.abstract_zh == "译:abc"
+
+
+def test_digest_prefers_chinese_abstract(tmp_path):
+    win = Window(datetime(2026, 11, 26, 8), datetime(2026, 11, 27, 8))
+    p = Paper(title="P", abstract="English abstract", abstract_zh="中文摘要")
+    path = write_digest([p], {}, win, {"dir": str(tmp_path)})
+    text = path.read_text(encoding="utf-8")
+    assert "**摘要（中文）**：中文摘要" in text
+    assert "English abstract" not in text
+
+
+# ---------- 回溯扫描区间 / 自定义关键词组 ----------
+
+def test_parse_month_boundaries():
+    from src.scan import parse_month
+    assert parse_month("2024-06") == date(2024, 6, 1)
+    assert parse_month("2024-06", as_end=True) == date(2024, 6, 30)
+    assert parse_month("2024-02", as_end=True) == date(2024, 2, 29)   # 闰年
+    assert parse_month("2024-12", as_end=True) == date(2024, 12, 31)
+    assert parse_month("2024-13") is None
+    assert parse_month("") is None
+    assert parse_month("2024/7") == date(2024, 7, 1)
+
+
+def test_resolve_scan_range_custom():
+    from src.scan import resolve_range
+    s, e = resolve_range({"scan": {"start": "2023-03", "end": "2024-05"}},
+                         today=date(2026, 11, 27))
+    assert s == date(2023, 3, 1) and e == date(2024, 5, 31)
+
+
+def test_resolve_scan_range_default_24_months():
+    from src.scan import resolve_range
+    s, e = resolve_range({}, today=date(2026, 3, 15))
+    assert e == date(2026, 3, 15)
+    assert s == date(2024, 3, 1)
+
+
+def test_scan_range_validation():
+    from src.scan import month_range_error
+    assert month_range_error("2024-06", "2023-01")        # 起点晚于终点
+    assert month_range_error("2024-13", "")               # 非法月份
+    assert month_range_error("", "2024-1-1")              # 格式错误
+    assert month_range_error("", "") is None              # 留空 = 默认区间
+    assert month_range_error("2024-01", "2024-01") is None
+
+
+def test_write_scan_range_preserves_other_config(tmp_path):
+    from src.scan import write_range_to
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text(
+        "foo: 1\nscan:\n  start: ''  # 说明\n  end: ''\n  max_results: 10\nweb:\n  port: 5000\n",
+        encoding="utf-8")
+    write_range_to(cfg, "2024-01", "2024-12")
+    text = cfg.read_text(encoding="utf-8")
+    assert "start: '2024-01'" in text and "end: '2024-12'" in text
+    assert "foo: 1" in text and "web:" in text and "max_results: 10" in text
+
+
+def test_keyword_filter_custom_group_names():
+    from src.pipeline import keyword_filter
+    p1 = Paper(title="Multimodal jailbreak", abstract="")
+    p2 = Paper(title="Multimodal benchmark", abstract="")
+    kw = {"视觉模态": ["multimodal"], "风险行为": ["jailbreak"]}
+    assert keyword_filter([p1, p2], kw) == [p1]
+
+
+# ---------- 日志 / 告警 / 运行记录 ----------
+
+def test_logger_writes_timestamped_lines(tmp_path):
+    import sys as _sys
+    from src import logger
+
+    out, err = _sys.stdout, _sys.stderr
+    try:
+        logger.setup(str(tmp_path / "app.log"))
+        print("抓取失败：超时")
+        print("普通信息")
+        _sys.stdout.flush()
+    finally:
+        _sys.stdout, _sys.stderr = out, err
+
+    text = (tmp_path / "app.log").read_text(encoding="utf-8")
+    assert "[ERROR]" in text and "抓取失败" in text
+    assert "[INFO]" in text and "普通信息" in text
+
+
+def test_notify_failure_disabled_is_noop():
+    from src.mailer import notify_failure
+    assert notify_failure({"enabled": False}, "x") is False
+    assert notify_failure({"enabled": True, "alert_on_failure": False}, "x") is False
+
+
+def test_recent_scans_returns_parsed_stats(tmp_path):
+    from src.db import connect, recent_scans, record_scan
+    conn = connect(tmp_path / "d.db")
+    record_scan(conn, "daily", {"token本次": 123})
+    record_scan(conn, "daily", {"token本次": 456})
+    rows = recent_scans(conn, 5)
+    assert [r["stats"]["token本次"] for r in rows] == [456, 123]
+    assert len(recent_scans(conn, 5, "backfill")) == 0
+    conn.close()
+
+
+def test_score_and_filter_respects_budget(tmp_path, monkeypatch):
+    import src.llm as llm_mod
+    calls = []
+
+    def fake_judge(items, *a, **kw):
+        calls.append(len(items))
+        return ({i: (5.0, "低") for i in range(len(items))}, 40000)
+
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    monkeypatch.setattr(llm_mod, "_judge_batch", fake_judge)
+    papers = [Paper(title=f"P{i}") for i in range(50)]
+    cfg = {"threshold": 6, "batch_size": 25,
+           "cache_db": str(tmp_path / "c.db"),
+           "token_usage_file": str(tmp_path / "usage.json"),
+           "token_budget_daily": 30000}
+    kept = llm_mod.score_and_filter(papers, cfg)
+    assert len(calls) == 1                        # 首批即超预算
+    # 已评分的 25 篇低于阈值被过滤，未评分的 25 篇保留
+    assert len(kept) == 25 and all(p.score is None for p in kept)

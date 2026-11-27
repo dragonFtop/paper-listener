@@ -6,7 +6,7 @@ OpenAlex 免费无需 key；填 mailto 可进入礼貌池，限流更宽松。
 
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import date
 from typing import Callable
 
 import requests
@@ -53,11 +53,9 @@ def _parse_work(w: dict) -> Paper | None:
     )
 
 
-def fetch(searches: list[str], days: int, mailto: str = "",
+def fetch(searches: list[str], start: date, end: date, mailto: str = "",
           max_results: int = 1000,
           source_ids: list[str] | None = None) -> list[Paper]:
-    end = date.today()
-    start = end - timedelta(days=days)
     per_search = max(1, max_results // max(1, len(searches)))
     flt = f"from_publication_date:{start},to_publication_date:{end}"
     if source_ids:
@@ -88,7 +86,8 @@ def fetch(searches: list[str], days: int, mailto: str = "",
     if searches and failures == len(searches):
         raise RuntimeError(f"全部 {failures} 个检索式请求失败"
                            "（429 表示当日配额已用完，北京时间早 8 点重置）")
-    print(f"  [openalex] 抓取 {len(papers)} 篇（近 {days} 天，{len(searches)} 个检索式）")
+    print(f"  [openalex] 抓取 {len(papers)} 篇（{start} ~ {end}，"
+          f"{len(searches)} 个检索式）")
     return papers
 
 

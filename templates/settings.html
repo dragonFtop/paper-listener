@@ -1,0 +1,320 @@
+{% extends "base.html" %}
+{% block title %}系统设置 - 论文监听器{% endblock %}
+{% block content %}
+{% set s = cfg.get('schedule', {}) %}
+{% set weekly = (s.get('weekly') or {}) %}
+{% set w = cfg.get('window', {}) %}
+{% set paper = (w.get('paper') or {}) %}
+{% set news = (w.get('news') or {}) %}
+{% set l = cfg.get('llm', {}) %}
+{% set m = cfg.get('mail', {}) %}
+{% set src = cfg.get('sources', {}) %}
+{% set ax = (src.get('arxiv') or {}) %}
+{% set tr = cfg.get('translate', {}) %}
+{% set web = cfg.get('web', {}) %}
+
+<header class="masthead">
+  <p class="eyebrow">04 · System</p>
+  <h1>系统设置</h1>
+  <p class="lede">定时任务、LLM 精筛、邮件推送、数据源、摘要翻译与服务端口。密钥只从环境变量读取，不写入配置文件。</p>
+</header>
+
+{% if saved %}
+<div class="flash" role="status">
+  <span class="flash__title">设置已保存</span>
+  <span class="flash__note">原文件已备份为 config.yaml.bak，定时任务已按新时间重排。</span>
+</div>
+{% endif %}
+{% if error %}
+<div class="flash flash--err" role="alert">
+  <span class="flash__title">未保存</span>
+  <span>{{ error }}</span>
+  <span class="flash__note">本次修改没有写入文件，请修正后重试。</span>
+</div>
+{% endif %}
+
+<form method="post">
+  <section class="panel" aria-labelledby="sys-title">
+    <div class="panel__head">
+      <h2 class="panel__title" id="sys-title">运行参数</h2>
+      <span class="panel__meta">config.yaml</span>
+    </div>
+    <p class="form-hint" style="margin-top:0">
+      保存会以 pyyaml 重写 config.yaml，文件中的注释会丢失（自动备份 .bak）。
+      刊物类别、关键词组等监控配置仍在 <a href="/config">监控配置</a> 页。
+    </p>
+
+    <div class="subpanel">
+      <h3 class="panel__title">定时任务与抓取窗口</h3>
+      <div class="form-row" style="margin-top:12px">
+        <label class="check">
+          <input type="checkbox" name="schedule_enabled" {{ 'checked' if s.get('enabled') }}>
+          <span><b>启用每日定时抓取</b></span>
+        </label>
+        <label class="inline-field">
+          <span>每天</span>
+          <input type="number" name="hour" min="0" max="23" value="{{ s.get('hour', 9) }}">
+          <span>时</span>
+        </label>
+        <label class="inline-field">
+          <input type="number" name="minute" min="0" max="59" value="{{ s.get('minute', 30) }}">
+          <span>分</span>
+        </label>
+      </div>
+
+      <div class="form-row" style="margin-top:10px">
+        <label class="check">
+          <input type="checkbox" name="weekly_enabled" {{ 'checked' if weekly.get('enabled') }}>
+          <span><b>启用周报定时</b></span>
+        </label>
+        <label class="inline-field">
+          <span>每周</span>
+          <select name="weekly_weekday">
+            {% for key, label in weekdays %}
+            <option value="{{ key }}" {{ 'selected' if weekly.get('weekday', 'mon') == key }}>{{ label }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <label class="inline-field">
+          <input type="number" name="weekly_hour" min="0" max="23" value="{{ weekly.get('hour', 9) }}">
+          <span>时</span>
+        </label>
+        <label class="inline-field">
+          <input type="number" name="weekly_minute" min="0" max="59" value="{{ weekly.get('minute', 45) }}">
+          <span>分</span>
+        </label>
+      </div>
+
+      <div class="grid-fields" style="margin-top:16px">
+        <label class="field">
+          <span class="field-label">论文窗口 · 截至（点）</span>
+          <input type="number" name="paper_anchor_hour" min="0" max="23" value="{{ paper.get('anchor_hour', 8) }}">
+        </label>
+        <label class="field">
+          <span class="field-label">论文窗口 · 回溯（小时）</span>
+          <input type="number" name="paper_lookback_hours" min="1" max="720" value="{{ paper.get('lookback_hours', 24) }}">
+        </label>
+        <label class="field">
+          <span class="field-label">新闻窗口 · 截至（点）</span>
+          <input type="number" name="news_anchor_hour" min="0" max="23" value="{{ news.get('anchor_hour', 8) }}">
+        </label>
+        <label class="field">
+          <span class="field-label">新闻窗口 · 回溯（小时）</span>
+          <input type="number" name="news_lookback_hours" min="1" max="720" value="{{ news.get('lookback_hours', 24) }}">
+        </label>
+      </div>
+      <p class="form-hint">默认 8 点 + 24 小时 = 前一天 8:00 → 今天 8:00；最长可回溯 720 小时（30 天）。</p>
+    </div>
+
+    <div class="subpanel">
+      <h3 class="panel__title">LLM 精筛</h3>
+      <div class="form-row" style="margin-top:12px">
+        <label class="check">
+          <input type="checkbox" name="llm_enabled" {{ 'checked' if l.get('enabled') }}>
+          <span><b>启用 LLM 打分 / 分类</b></span>
+        </label>
+        <span class="muted">参与打分的论文按阈值入选；摘要会先截断以节省 token。</span>
+      </div>
+
+      <div class="grid-fields" style="margin-top:14px">
+        <label class="field">
+          <span class="field-label">接口地址（OpenAI 兼容）</span>
+          <input type="text" name="llm_base_url" value="{{ l.get('base_url', '') }}" placeholder="https://api.deepseek.com/v1">
+        </label>
+        <label class="field">
+          <span class="field-label">模型名</span>
+          <input type="text" name="llm_model" value="{{ l.get('model', '') }}" placeholder="deepseek-flash">
+        </label>
+        <label class="field">
+          <span class="field-label">API Key 环境变量名</span>
+          <input type="text" name="llm_api_key_env" value="{{ l.get('api_key_env', 'OPENAI_API_KEY') }}">
+          <span class="muted" style="font-size:12px">当前进程：
+            {% if llm_key_set %}<span class="chip chip--jade">已设置</span>{% else %}<span class="chip chip--seal">未设置</span>{% endif %}
+          </span>
+        </label>
+        <label class="field">
+          <span class="field-label">入选阈值（0–10）</span>
+          <input type="number" name="threshold" min="0" max="10" value="{{ l.get('threshold', 6) }}">
+        </label>
+        <label class="field">
+          <span class="field-label">摘要截断长度（字符）</span>
+          <input type="number" name="summary_chars" min="50" max="2000" value="{{ l.get('summary_chars', 240) }}">
+        </label>
+        <label class="field">
+          <span class="field-label">每请求篇数</span>
+          <input type="number" name="batch_size" min="1" max="100" value="{{ l.get('batch_size', 25) }}">
+        </label>
+        <label class="field">
+          <span class="field-label">每日 token 预算</span>
+          <input type="number" name="token_budget_daily" min="0" max="10000000" value="{{ l.get('token_budget_daily', 30000) }}">
+        </label>
+        <label class="field">
+          <span class="field-label">打分缓存天数</span>
+          <input type="number" name="cache_days" min="0" max="3650" value="{{ l.get('cache_days', 30) }}">
+        </label>
+        <label class="field">
+          <span class="field-label">并发数</span>
+          <input type="number" name="workers" min="1" max="32" value="{{ l.get('workers', 4) }}">
+        </label>
+      </div>
+      <p class="form-hint">密钥只从环境变量读取，不落盘、不回显；状态按当前服务进程的环境判断。</p>
+    </div>
+
+    <div class="subpanel">
+      <h3 class="panel__title">邮件推送</h3>
+      <div class="form-row" style="margin-top:12px">
+        <label class="check">
+          <input type="checkbox" name="mail_enabled" {{ 'checked' if m.get('enabled') }}>
+          <span><b>启用邮件推送</b></span>
+        </label>
+        <label class="check">
+          <input type="checkbox" name="mail_alert_on_failure" {{ 'checked' if m.get('alert_on_failure') }}>
+          <span>失败时发送告警</span>
+        </label>
+        <label class="check">
+          <input type="checkbox" name="mail_send_when_empty" {{ 'checked' if m.get('send_when_empty') }}>
+          <span>无新内容也发送</span>
+        </label>
+      </div>
+
+      <div class="grid-fields" style="margin-top:14px">
+        <label class="field">
+          <span class="field-label">SMTP 服务器</span>
+          <input type="text" name="mail_host" value="{{ m.get('host', '') }}" placeholder="smtp.qq.com">
+        </label>
+        <label class="field">
+          <span class="field-label">端口</span>
+          <input type="number" name="mail_port" min="1" max="65535" value="{{ m.get('port', 465) }}">
+        </label>
+        <label class="field">
+          <span class="field-label">发件邮箱</span>
+          <input type="text" name="mail_user" value="{{ m.get('user', '') }}" placeholder="you@qq.com">
+        </label>
+        <label class="field">
+          <span class="field-label">授权码环境变量名</span>
+          <input type="text" name="mail_password_env" value="{{ m.get('password_env', 'SMTP_PASSWORD') }}">
+          <span class="muted" style="font-size:12px">当前进程：
+            {% if mail_key_set %}<span class="chip chip--jade">已设置</span>{% else %}<span class="chip chip--seal">未设置</span>{% endif %}
+          </span>
+        </label>
+        <label class="field">
+          <span class="field-label">发件人显示名</span>
+          <input type="text" name="mail_from_name" value="{{ m.get('from_name', '论文监听器') }}">
+        </label>
+      </div>
+
+      <div class="form-row" style="margin-top:12px">
+        <label class="check">
+          <input type="checkbox" name="mail_ssl" {{ 'checked' if m.get('ssl') }}>
+          <span>SSL（465）</span>
+        </label>
+        <label class="check">
+          <input type="checkbox" name="mail_starttls" {{ 'checked' if m.get('starttls') }}>
+          <span>STARTTLS（587 等）</span>
+        </label>
+      </div>
+
+      <div class="grid-fields" style="margin-top:14px">
+        <label class="field">
+          <span class="field-label">收件人（逗号分隔）</span>
+          <input type="text" name="mail_to" value="{{ mail_to }}" placeholder="a@example.com, b@example.com">
+        </label>
+        <label class="field">
+          <span class="field-label">抄送（逗号分隔）</span>
+          <input type="text" name="mail_cc" value="{{ mail_cc }}" placeholder="可留空">
+        </label>
+        <label class="field">
+          <span class="field-label">日报主题前缀</span>
+          <input type="text" name="mail_subject_prefix" value="{{ m.get('subject_prefix', '[论文日报]') }}">
+        </label>
+        <label class="field">
+          <span class="field-label">周报主题前缀</span>
+          <input type="text" name="mail_weekly_subject_prefix" value="{{ m.get('weekly_subject_prefix', '[论文周报]') }}">
+        </label>
+      </div>
+      <p class="form-hint">
+        授权码不写入配置文件：用 <code>setx SMTP_PASSWORD "授权码"</code> 设置后重启服务。
+        465 端口用 SSL；587 端口关闭 SSL 并勾选 STARTTLS。
+      </p>
+    </div>
+
+    <div class="subpanel">
+      <h3 class="panel__title">数据源</h3>
+      <div class="form-row" style="margin-top:12px">
+        <label class="check">
+          <input type="checkbox" name="arxiv_enabled" {{ 'checked' if ax.get('enabled') }}>
+          <span>arXiv 预印本</span>
+        </label>
+        <label class="check">
+          <input type="checkbox" name="dblp_enabled" {{ 'checked' if (src.get('dblp') or {}).get('enabled') }}>
+          <span>DBLP（按刊物抓取）</span>
+        </label>
+        <label class="check">
+          <input type="checkbox" name="openalex_enabled" {{ 'checked' if (src.get('openalex') or {}).get('enabled') }}>
+          <span>OpenAlex 检索</span>
+        </label>
+        <label class="check">
+          <input type="checkbox" name="news_enabled" {{ 'checked' if (src.get('news') or {}).get('enabled') }}>
+          <span>RSS 新闻</span>
+        </label>
+      </div>
+
+      <div class="grid-fields" style="margin-top:14px">
+        <label class="field" style="grid-column: 1 / -1">
+          <span class="field-label">arXiv 分类（逗号或空格分隔）</span>
+          <input type="text" name="arxiv_categories" value="{{ arxiv_categories }}" placeholder="cs.CV, cs.CL, cs.CR, cs.LG">
+        </label>
+      </div>
+      <p class="form-hint">RSS 源列表（feeds）与 OpenAlex 检索式仍在 config.yaml 的 sources 段维护。</p>
+    </div>
+
+    <div class="subpanel">
+      <h3 class="panel__title">摘要翻译</h3>
+      <div class="form-row" style="margin-top:12px">
+        <label class="check">
+          <input type="checkbox" name="translate_enabled" {{ 'checked' if tr.get('enabled') }}>
+          <span><b>启用入选论文摘要中译</b></span>
+        </label>
+      </div>
+      <div class="grid-fields" style="margin-top:14px">
+        <label class="field">
+          <span class="field-label">翻译方式</span>
+          <select name="translate_provider">
+            {% for key, label in [('auto', '自动（有 Key 用 LLM）'), ('llm', '仅 LLM'), ('mymemory', '仅 MyMemory'), ('none', '不翻译')] %}
+            <option value="{{ key }}" {{ 'selected' if tr.get('provider', 'auto') == key }}>{{ label }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <label class="field">
+          <span class="field-label">目标语言</span>
+          <input type="text" name="translate_target" value="{{ tr.get('target', 'zh-CN') }}">
+        </label>
+        <label class="field">
+          <span class="field-label">每条最大字符数</span>
+          <input type="number" name="translate_max_chars" min="50" max="2000" value="{{ tr.get('max_chars', 400) }}">
+        </label>
+      </div>
+    </div>
+
+    <div class="subpanel">
+      <h3 class="panel__title">服务</h3>
+      <div class="grid-fields" style="margin-top:12px">
+        <label class="field">
+          <span class="field-label">监听地址</span>
+          <input type="text" name="web_host" value="{{ web.get('host', '127.0.0.1') }}">
+        </label>
+        <label class="field">
+          <span class="field-label">端口</span>
+          <input type="number" name="web_port" min="1" max="65535" value="{{ web.get('port', 5000) }}">
+        </label>
+      </div>
+      <p class="form-hint">修改监听地址或端口后需要重启服务才会生效；当前页面不会自行重启。</p>
+    </div>
+
+    <div class="form-row" style="margin-top:20px; padding-top:16px; border-top:1px solid var(--rule)">
+      <button type="submit" class="btn">保存设置</button>
+      <span class="muted">保存后立即重排定时任务；密钥类配置不受影响。</span>
+    </div>
+  </section>
+</form>
+{% endblock %}

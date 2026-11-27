@@ -1,151 +1,252 @@
 {% extends "base.html" %}
-{% block title %}两年扫描 - 论文监听器{% endblock %}
+{% block title %}回溯扫描 - 论文监听器{% endblock %}
 {% block content %}
-<div class="card">
-  <h3>回溯扫描（近 {{ years }} 年 · 监控刊物范围）</h3>
-  <div class="toolbar">
-    <div>
-      <form method="post" action="/scan/start" style="display:inline">
-        <button type="submit" id="startBtn">🔍 开始扫描</button>
-      </form>
-      {% if llm_enabled %}
-      <form method="post" action="/scan/refine" style="display:inline">
-        <button type="submit" class="secondary" id="refineBtn">✨ LLM 精修分类</button>
-      </form>
-      {% else %}
-      <span class="muted">（LLM 已停用，仅规则分类）</span>
-      {% endif %}
+<header class="masthead">
+  <p class="eyebrow">02 · Backtrace</p>
+  <h1>回溯扫描</h1>
+  <p class="lede">按自选的年月区间回翻监控刊物，补齐历史论文；扫描完成后可再用 LLM 精修主题分类。</p>
+</header>
+
+<section class="panel" aria-labelledby="range-title">
+  <div class="panel__head">
+    <h2 class="panel__title" id="range-title">扫描区间</h2>
+    <span class="panel__meta">{{ scan_range }}</span>
+  </div>
+
+  {% if scan_error %}
+  <div class="flash flash--err" style="margin-bottom:16px">
+    <span class="flash__title">区间无效</span>
+    <span>{{ scan_error }}</span>
+  </div>
+  {% endif %}
+
+  <form method="post" action="/scan/start">
+    <div class="filters">
+      <div class="field">
+        <label class="field-label" for="scan-start">起始月</label>
+        <input type="month" id="scan-start" name="start" value="{{ scan_start }}">
+      </div>
+      <div class="field">
+        <label class="field-label" for="scan-end">结束月</label>
+        <input type="month" id="scan-end" name="end" value="{{ scan_end }}">
+      </div>
+      <button type="submit" class="btn" id="startBtn">开始回溯扫描</button>
     </div>
+    <p class="form-hint">留空 = 默认最近 24 个月；终点包含当月。</p>
+  </form>
+
+  <div class="form-row" style="margin-top:16px; padding-top:14px; border-top:1px solid var(--rule)">
+    {% if llm_enabled %}
+    <form method="post" action="/scan/refine" style="margin:0">
+      <button type="submit" class="btn btn--ghost" id="refineBtn">LLM 精修分类</button>
+    </form>
+    {% else %}
+    <span class="muted">LLM 已停用，当前仅按规则分类。</span>
+    {% endif %}
     {% if last_backfill %}
     <span class="muted">上次扫描：{{ last_backfill.started_at[:16] }}</span>
     {% endif %}
   </div>
-  <div id="progress" class="muted">空闲</div>
-  <div class="progress-outer"><div class="progress-inner" id="bar"></div></div>
-</div>
+
+  <p class="status-line" id="progress" role="status" aria-live="polite">空闲</p>
+  <div class="progress" role="progressbar" aria-label="扫描进度" aria-valuemin="0" aria-valuemax="100">
+    <div class="progress__fill" id="bar"></div>
+  </div>
+</section>
 
 {% if last_backfill %}
-<div class="card">
-  <h3>上次扫描概况</h3>
-  <div style="display:flex; gap:8px; flex-wrap:wrap">
-  {% for k, v in last_backfill.stats.items() %}
-    <span class="tag">{{ k }}：{{ v }}</span>
-  {% endfor %}
+<section class="panel" aria-labelledby="last-title">
+  <div class="panel__head">
+    <h2 class="panel__title" id="last-title">上次扫描概况</h2>
+    <span class="panel__meta">{{ last_backfill.started_at[:16] }}</span>
   </div>
-</div>
+  <div class="form-row">
+    {% for k, v in last_backfill.stats.items() %}
+    <span class="chip">{{ k }}：{{ v }}</span>
+    {% endfor %}
+  </div>
+</section>
 {% endif %}
 
-<div class="stat-grid">
-  <div class="stat"><div class="num">{{ stats.total }}</div><div class="lbl">库内论文总数</div></div>
+<div class="metrics">
+  <div class="metric metric--seal">
+    <div class="metric__num">{{ stats.total }}</div>
+    <div class="metric__lbl">库内论文总数</div>
+  </div>
   {% for name, count in stats.by_topic[:3] %}
-  <div class="stat"><div class="num">{{ count }}</div><div class="lbl">{{ name }}</div></div>
-  {% endfor %}
-</div>
-
-<div class="card">
-  <h3>按主题统计（全库）</h3>
-  {% set maxc = stats.by_topic | map(attribute=1) | max | default(1) %}
-  {% for name, count in stats.by_topic %}
-  <div class="bar-row">
-    <span class="bar-label">{{ name }}</span>
-    <div class="bar-track"><div class="bar" style="width: {{ (100 * count / maxc) | round(1) }}%"></div></div>
-    <span class="bar-num">{{ count }}</span>
+  <div class="metric">
+    <div class="metric__num">{{ count }}</div>
+    <div class="metric__lbl">{{ name }}</div>
   </div>
   {% endfor %}
 </div>
 
-<div class="card">
-  <h3>按月份统计（近 24 个月）</h3>
-  {% set maxm = stats.by_month | map(attribute=1) | max | default(1) %}
-  {% for m, count in stats.by_month %}
-  <div class="bar-row">
-    <span class="bar-label" style="width:90px">{{ m }}</span>
-    <div class="bar-track"><div class="bar" style="width: {{ (100 * count / maxm) | round(1) }}%"></div></div>
-    <span class="bar-num">{{ count }}</span>
-  </div>
-  {% endfor %}
+<div class="split split--even">
+  <section class="panel" aria-labelledby="btopic-title">
+    <div class="panel__head">
+      <h2 class="panel__title" id="btopic-title">按主题统计</h2>
+      <span class="panel__meta">全库</span>
+    </div>
+    {% set maxc = stats.by_topic | map(attribute=1) | max | default(1) %}
+    {% if stats.by_topic %}
+    <div class="bars">
+      {% for name, count in stats.by_topic %}
+      <div class="bar-row">
+        <span class="bar-label" title="{{ name }}">{{ name }}</span>
+        <div class="bar-track" role="presentation">
+          <div class="bar" style="width: {{ (100 * count / (maxc or 1)) | round(1) }}%"></div>
+        </div>
+        <span class="bar-num">{{ count }}</span>
+      </div>
+      {% endfor %}
+    </div>
+    {% else %}
+    <p class="muted">暂无数据。</p>
+    {% endif %}
+  </section>
+
+  <section class="panel" aria-labelledby="bmonth-title">
+    <div class="panel__head">
+      <h2 class="panel__title" id="bmonth-title">按月份统计</h2>
+      <span class="panel__meta">近 24 个月</span>
+    </div>
+    {% set maxm = stats.by_month | map(attribute=1) | max | default(1) %}
+    {% if stats.by_month %}
+    <div class="bars">
+      {% for m, count in stats.by_month %}
+      <div class="bar-row bar-row--narrow">
+        <span class="bar-label">{{ m }}</span>
+        <div class="bar-track" role="presentation">
+          <div class="bar" style="width: {{ (100 * count / (maxm or 1)) | round(1) }}%"></div>
+        </div>
+        <span class="bar-num">{{ count }}</span>
+      </div>
+      {% endfor %}
+    </div>
+    {% else %}
+    <p class="muted">暂无数据。</p>
+    {% endif %}
+  </section>
 </div>
 
-<div class="card">
-  <h3>按刊物统计</h3>
+<section class="panel" aria-labelledby="bvenue-title">
+  <div class="panel__head">
+    <h2 class="panel__title" id="bvenue-title">按刊物统计</h2>
+    <span class="panel__meta">Venues</span>
+  </div>
   {% set maxv = stats.by_venue | map(attribute=1) | max | default(1) %}
-  {% for name, count in stats.by_venue %}
-  <div class="bar-row">
-    <span class="bar-label">{{ name }}</span>
-    <div class="bar-track"><div class="bar" style="width: {{ (100 * count / maxv) | round(1) }}%"></div></div>
-    <span class="bar-num">{{ count }}</span>
-  </div>
-  {% endfor %}
-</div>
-
-<div class="card">
-  <h3>论文清单
-    <span style="font-weight:400; font-size:14px">
-      <span class="tag">共 {{ filtered_count }} 篇</span>
-      <form method="get" class="filter-bar" style="display:inline-flex; margin-left:12px">
-        <span class="muted">主题</span>
-        <select name="topic" onchange="this.form.submit()">
-          <option value="">全部</option>
-          {% for t in topics %}<option value="{{ t }}" {{ 'selected' if t == filter_topic }}>{{ t }}</option>{% endfor %}
-        </select>
-        <span class="muted">刊物</span>
-        <select name="venue" onchange="this.form.submit()">
-          <option value="">全部</option>
-          {% for v in venues if v != '未标注' %}<option value="{{ v }}" {{ 'selected' if v == filter_venue }}>{{ v }}</option>{% endfor %}
-        </select>
-        {% if filter_topic or filter_venue %}<a href="/scan" class="muted">清除筛选</a>{% endif %}
-      </form>
-    </span>
-  </h3>
-  {% if not papers %}<p class="muted">没有符合条件的论文，可换个筛选条件或先点上方「开始扫描」。</p>{% else %}
-  <table>
-    <thead><tr><th style="width:95px">日期</th><th>标题</th><th style="width:190px">刊物</th>
-      <th style="width:150px">主题</th></tr></thead>
-    <tbody>
-    {% for p in papers %}
-    <tr>
-      <td class="muted" style="white-space:nowrap">{{ p.published[:10] }}</td>
-      <td><a href="{{ p.url }}" target="_blank">{{ p.title }}</a></td>
-      <td>{% if p.venue_tag %}<span class="tag">{{ p.venue_tag }}</span>
-        {% set k = kind_map.get(p.venue_tag) %}
-        {% if k %}<span class="tag {{ 'journal' if k == '期刊' else 'conf' }}">{{ k }}</span>{% endif %}
-        {% endif %}
-        <div class="muted">{{ p.source[:40] }}</div></td>
-      <td>{% if p.topic %}<span class="tag gray">{{ p.topic }}</span>{% endif %}</td>
-    </tr>
+  {% if stats.by_venue %}
+  <div class="bars">
+    {% for name, count in stats.by_venue %}
+    <div class="bar-row">
+      <span class="bar-label" title="{{ name }}">{{ name }}</span>
+      <div class="bar-track" role="presentation">
+        <div class="bar" style="width: {{ (100 * count / (maxv or 1)) | round(1) }}%"></div>
+      </div>
+      <span class="bar-num">{{ count }}</span>
+    </div>
     {% endfor %}
-    </tbody>
-  </table>
+  </div>
+  {% else %}
+  <p class="muted">暂无数据。</p>
   {% endif %}
-</div>
+</section>
 
+<section class="panel" aria-labelledby="list-title">
+  <div class="panel__head">
+    <h2 class="panel__title" id="list-title">论文清单</h2>
+    <span class="panel__meta">匹配 {{ filtered_count }} 篇</span>
+  </div>
+
+  <form method="get" class="filters js-filter" style="margin-bottom:16px">
+    <div class="field">
+      <label class="field-label" for="s-topic">主题</label>
+      <select id="s-topic" name="topic">
+        <option value="">全部主题</option>
+        {% for t in topics %}<option value="{{ t }}" {{ 'selected' if t == filter_topic }}>{{ t }}</option>{% endfor %}
+      </select>
+    </div>
+    <div class="field">
+      <label class="field-label" for="s-venue">刊物</label>
+      <select id="s-venue" name="venue">
+        <option value="">全部刊物</option>
+        {% for v in venues if v != '未标注' %}<option value="{{ v }}" {{ 'selected' if v == filter_venue }}>{{ v }}</option>{% endfor %}
+      </select>
+    </div>
+    <button type="submit" class="btn btn--ghost btn--sm">应用筛选</button>
+    {% if filter_topic or filter_venue %}
+    <a class="muted clear-filter" href="/scan">清除筛选</a>
+    {% endif %}
+  </form>
+
+  {% if not papers %}
+  <p class="muted">没有符合条件的论文，可换个筛选条件或先点上方「开始回溯扫描」。</p>
+  {% else %}
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th style="width:96px">日期</th>
+          <th>标题</th>
+          <th style="width:190px">刊物</th>
+          <th style="width:140px">主题</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for p in papers %}
+        <tr>
+          <td class="cell-date">{{ p.published[:10] }}</td>
+          <td class="cell-title"><a href="{{ p.url }}" target="_blank" rel="noopener">{{ p.title }}</a></td>
+          <td>
+            {% if p.venue_tag %}
+            <span class="chip chip--seal">{{ p.venue_tag }}</span>
+            {% set k = kind_map.get(p.venue_tag) %}
+            {% if k %}<span class="chip {{ 'chip--jade' if k == '期刊' else 'chip--ochre' }}">{{ k }}</span>{% endif %}
+            {% endif %}
+            <div class="cell-sub">{{ p.source[:40] }}</div>
+          </td>
+          <td>{% if p.topic %}<span class="chip chip--muted">{{ p.topic }}</span>{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+</section>
+{% endblock %}
+
+{% block scripts %}
 <script>
-let sawRunning = false;  // 只有本页面观察到任务运行过，完成后才自动刷新
+let sawRunning = false;  // 只有本页观察到任务运行过，完成后才自动刷新
 async function poll() {
   try {
     const r = await fetch('/api/status');
     const j = await r.json();
     const el = document.getElementById('progress');
     const bar = document.getElementById('bar');
+    const startBtn = document.getElementById('startBtn');
+    const refineBtn = document.getElementById('refineBtn');
     if (j.running) {
       sawRunning = true;
-      let pct = j.total ? Math.round(100 * j.done / j.total) : 0;
-      el.textContent = `[${j.kind}] ${j.stage} ${j.done}${j.total ? ' / ' + j.total : ''}`;
-      el.className = '';
+      const pct = j.total ? Math.round(100 * j.done / j.total) : 0;
+      el.className = 'status-line';
+      el.textContent = '[' + j.kind + '] ' + j.stage + ' ' + j.done +
+        (j.total ? ' / ' + j.total : '');
       bar.style.width = (j.total ? pct : 30) + '%';
-      document.getElementById('startBtn').disabled = true;
+      bar.parentElement.setAttribute('aria-valuenow', j.total ? pct : 30);
+      startBtn.disabled = true;
+      if (refineBtn) refineBtn.disabled = true;
       setTimeout(poll, 1500);
     } else if (j.stage === '完成' || j.stage === '失败') {
       if (sawRunning && !j.error) {
-        el.textContent = '✓ 完成，正在刷新…';
-        el.className = 'ok';
-        bar.style.width = '100%';
-        setTimeout(() => location.reload(), 1200);
+        sawRunning = false;
+        await window.refreshMain(location.href, '扫描完成，统计与清单已更新');
       } else if (j.error) {
-        el.textContent = '✗ 失败：' + j.error;
-        el.className = 'err';
+        el.className = 'status-line err';
+        el.textContent = '失败：' + j.error;
       }
-      document.getElementById('startBtn').disabled = false;
+      startBtn.disabled = false;
+      if (refineBtn) refineBtn.disabled = false;
     } else {
       setTimeout(poll, 3000);
     }

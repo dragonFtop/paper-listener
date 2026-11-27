@@ -1,7 +1,8 @@
-"""回溯扫描：一键抓取近 N 年指定刊物范围内符合主题的论文，分类并入库。"""
+"""回溯扫描：抓取指定年月区间、监控刊物范围内符合主题的论文，分类并入库。"""
 
 from __future__ import annotations
 
+import re
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Callable
@@ -15,6 +16,92 @@ from .venue_sources import load_monitored_sources, monitored_venues
 ProgressCb = Callable[[str, int, int], None]
 # progress_cb(阶段描述, 已完成数, 总数)：总数未知时传 0
 
+DEFAULT_MONTHS = 24          # 未指定起点时默认回溯 24 个月
+_MONTH_RE = re.compile(r"^(\d{4})[-/](\d{1,2})$")
+
+
+def parse_month(text: str, as_end: bool = False) -> date | None:
+    """解析 YYYY-MM；as_end=True 返回当月最后一天，否则返回当月 1 日。"""
+    m = _MONTH_RE.match((text or "").strip())
+    if not m:
+        return None
+    year, month = int(m.group(1)), int(m.group(2))
+    if not 1 <= month <= 12:
+        return None
+    if not as_end:
+        return date(year, month, 1)
+    next_month = date(year + (month == 12), month % 12 + 1, 1)
+    return next_month - timedelta(days=1)
+
+
+def month_range_error(start_raw: str, end_raw: str) -> str | None:
+    """校验用户输入的年月区间，返回错误提示；合法返回 None。"""
+    start = parse_month(start_raw)
+    end = parse_month(end_raw, as_end=True)
+    if start_raw.strip() and start is None:
+        return "起点格式应为 YYYY-MM，例如 2024-06"
+    if end_raw.strip() and end is None:
+        return "终点格式应为 YYYY-MM，例如 2026-03"
+    if start and end and start > end:
+        return "起点不能晚于终点"
+    return None
+
+
+def resolve_range(cfg: dict, today: date | None = None) -> tuple[date, date]:
+    """按 config.scan.start / end 解析区间；留空时默认最近 24 个月。"""
+    scan_cfg = cfg.get("scan", {}) or {}
+    today = today or date.today()
+    start = parse_month(scan_cfg.get("start") or "")
+    end = parse_month(scan_cfg.get("end") or "", as_end=True) or today
+    if end > today:
+        end = today
+    if start is None:
+        year, month = end.year, end.month - DEFAULT_MONTHS
+        while month <= 0:
+            month += 12
+            year -= 1
+        start = date(year, month, 1)
+    if start > end:
+        raise ValueError(
+            f"回溯区间不合法：{start} ~ {end}（起点晚于终点，请检查 config.yaml 的 scan.start/end）")
+    return start, end
+
+
+def range_label(start: date, end: date) -> str:
+    return f"{start:%Y-%m} ~ {end:%Y-%m}"
+
+
+def write_range_to(path: str | Path, start_raw: str, end_raw: str) -> None:
+    """只改写 config.yaml 中 scan.start / scan.end 两行，保留其余注释。"""
+    p = Path(path)
+    lines = p.read_text(encoding="utf-8").splitlines()
+    head = None
+    for i, line in enumerate(lines):
+        if line.rstrip() == "scan:":
+            head = i
+            break
+    if head is None:
+        raise ValueError("config.yaml 缺少 scan 段")
+    tail = len(lines)
+    for j in range(head + 1, len(lines)):
+        if lines[j].strip() and not lines[j].startswith((" ", "-")):
+            tail = j
+            break
+    block = lines[head + 1:tail]
+    for key, val in (("start", start_raw), ("end", end_raw)):
+        pattern = re.compile(rf"^(\s{{2}}){key}\s*:")
+        for k, line in enumerate(block):
+            if pattern.match(line):
+                block[k] = f"  {key}: '{val}'"
+                break
+        else:
+            pos = len(block)
+            while pos > 0 and not block[pos - 1].strip():
+                pos -= 1
+            block.insert(pos, f"  {key}: '{val}'")
+    p.write_text("\n".join(lines[:head + 1] + block + lines[tail:]) + "\n",
+                 encoding="utf-8")
+
 
 def backfill_scan(cfg: dict, progress_cb: ProgressCb | None = None) -> dict:
     """执行回溯扫描，返回统计 dict（总量、按主题/刊物/月份计数）。"""
@@ -25,10 +112,8 @@ def backfill_scan(cfg: dict, progress_cb: ProgressCb | None = None) -> dict:
 
     started_at = datetime.now().isoformat(timespec="seconds")
     scan_cfg = cfg.get("scan", {})
-    years = int(scan_cfg.get("years", 2))
     max_results = int(scan_cfg.get("max_results", 20000))
-    end = date.today()
-    start = end - timedelta(days=365 * years)
+    start, end = resolve_range(cfg)
 
     report(f"解析监控刊物（{start} ~ {end}）")
     oa_cfg = cfg.get("sources", {}).get("openalex", {})
