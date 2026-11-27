@@ -17,6 +17,7 @@ import yaml
 from flask import Flask, jsonify, redirect, render_template, request
 
 from src import db as db_mod
+from src import ideas as ideas_mod
 from src import logger, mailer, news_archive
 from src import scan as scan_mod
 from src import venues as venues_mod
@@ -151,6 +152,33 @@ def _weekly_job() -> None:
         mailer.notify_failure(cfg.get("mail", {}) or {}, "周报生成失败", str(e))
 
 
+def _ideas_job() -> None:
+    """定时生成一期创意，并按配置发送邮件。"""
+    cfg = load_cfg()
+    ideas_cfg = cfg.get("ideas", {}) or {}
+    if not ideas_cfg.get("enabled", True):
+        print("[schedule] 创意工坊已停用，跳过")
+        return
+    print("[schedule] 创意工坊：生成新一期…")
+    try:
+        meta = ideas_mod.run(
+            cfg, use_news=bool(ideas_cfg.get("use_news", True)),
+            use_papers=bool(ideas_cfg.get("use_papers", True)))
+        sched = ideas_cfg.get("schedule", {}) or {}
+        mail_cfg = cfg.get("mail", {}) or {}
+        if sched.get("send_email", True) and mail_cfg.get("enabled", False):
+            text = Path(meta["report"]).read_text(encoding="utf-8")
+            prefix = ideas_cfg.get("email_prefix", "[创意工坊]")
+            mailer.send_markdown(
+                mail_cfg,
+                f"{prefix} {meta['created_at'][:10]} · 创意 {meta['ideas']} 条",
+                text)
+        print(f"[schedule] 创意工坊完成：{meta.get('ideas')} 条")
+    except Exception as e:  # noqa: BLE001
+        logger.log_error("创意工坊定时任务失败", e)
+        mailer.notify_failure(cfg.get("mail", {}) or {}, "创意生成失败", str(e))
+
+
 def setup_scheduler(cfg: dict):
     """按配置（重）建每日定时任务；返回下次运行时间描述。"""
     global scheduler
@@ -174,6 +202,14 @@ def setup_scheduler(cfg: dict):
             CronTrigger(day_of_week=weekly_cfg.get("weekday", "mon"),
                         hour=int(weekly_cfg.get("hour", 9)),
                         minute=int(weekly_cfg.get("minute", 45))))
+
+    ideas_sched = (cfg.get("ideas", {}) or {}).get("schedule", {}) or {}
+    if ideas_sched.get("enabled", False):
+        scheduler.add_job(
+            _ideas_job,
+            CronTrigger(day_of_week=ideas_sched.get("weekday", "fri"),
+                        hour=int(ideas_sched.get("hour", 18)),
+                        minute=int(ideas_sched.get("minute", 0))))
 
     nxt = job.next_run_time
     return nxt.strftime("%Y-%m-%d %H:%M") if nxt else "未知"
@@ -405,6 +441,87 @@ def config_page():
         if isinstance(cfg.get("keywords"), dict) else [])
 
 
+@app.route("/ideas")
+def ideas_page():
+    cfg = load_cfg()
+    ideas_cfg = cfg.get("ideas", {}) or {}
+    recent = ideas_mod.load_recent(
+        ideas_cfg.get("archive_file", "state/ideas.jsonl"), limit=60)
+    last = ideas_mod.load_last_run(
+        ideas_cfg.get("last_run_file", "state/last_ideas.json"))
+
+    days = max(1, int(ideas_cfg.get("source_days", 7)))
+    since = (datetime.now() - timedelta(days=days)).isoformat(timespec="seconds")
+    news_count = len(news_archive.load_since(
+        (cfg.get("state", {}) or {}).get(
+            "news_archive_file", "state/news_archive.jsonl"), since))
+    paper_count = 0
+    try:
+        conn = db_conn(cfg)
+        try:
+            paper_count = db_mod.count_papers(conn)
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001 - 统计失败不影响页面
+        pass
+
+    mail_cfg = cfg.get("mail", {}) or {}
+    llm_cfg = cfg.get("llm", {}) or {}
+    return render_template(
+        "ideas.html", ideas=recent, last_run=last, ideas_cfg=ideas_cfg,
+        news_count=news_count, paper_count=paper_count, source_days=days,
+        mail_ready=bool(mail_cfg.get("enabled")),
+        mail_key_set=_env_ready(mail_cfg.get("password_env", "")),
+        llm_ready=_env_ready(llm_cfg.get("api_key_env", "")))
+
+
+@app.route("/ideas/generate", methods=["POST"])
+def ideas_generate():
+    cfg = load_cfg()
+    ideas_cfg = cfg.get("ideas", {}) or {}
+    if not ideas_cfg.get("enabled", True):
+        return jsonify({"ok": False,
+                        "error": "创意工坊已停用，请到「系统设置」开启。"}), 400
+    manual = (request.form.get("manual_text") or "").strip()[:8000]
+    use_news = bool(request.form.get("use_news"))
+    use_papers = bool(request.form.get("use_papers"))
+    if not manual and not use_news and not use_papers:
+        return jsonify({"ok": False,
+                        "error": "至少选择一种原料来源，或粘贴一段文本。"}), 400
+
+    def job(c: dict):
+        return ideas_mod.run(c, manual_text=manual, use_news=use_news,
+                             use_papers=use_papers, progress_cb=_progress)
+
+    if not _start_job("ideas", job):
+        return jsonify({"ok": False, "error": "已有任务在运行，请稍后再试。"}), 409
+    return jsonify({"ok": True})
+
+
+@app.route("/ideas/email", methods=["POST"])
+def ideas_email():
+    cfg = load_cfg()
+    mail_cfg = cfg.get("mail", {}) or {}
+    if not mail_cfg.get("enabled", False):
+        return jsonify({"ok": False,
+                        "error": "邮件未启用：请到「系统设置」填写 SMTP 并开启邮件推送。"}), 400
+    ideas_cfg = cfg.get("ideas", {}) or {}
+    meta = ideas_mod.load_last_run(
+        ideas_cfg.get("last_run_file", "state/last_ideas.json"))
+    report = meta.get("report", "")
+    if not report or not Path(report).exists():
+        return jsonify({"ok": False,
+                        "error": "还没有可发送的创意报告，请先生成一次。"}), 400
+    text = Path(report).read_text(encoding="utf-8")
+    prefix = ideas_cfg.get("email_prefix", "[创意工坊]")
+    subject = f"{prefix} {meta.get('created_at', '')[:10]} · 创意 {meta.get('ideas', 0)} 条"
+    try:
+        mailer.send_markdown(mail_cfg, subject, text)
+    except Exception as e:  # noqa: BLE001 - 展示给用户
+        return jsonify({"ok": False, "error": f"发送失败：{e}"}), 500
+    return jsonify({"ok": True, "message": "已发送到邮箱"})
+
+
 @app.route("/settings", methods=["GET", "POST"])
 def settings_page():
     """系统设置：定时、LLM、邮件、数据源、翻译、服务端口。密钥只存环境变量。"""
@@ -483,6 +600,30 @@ def settings_page():
         web = cfg.setdefault("web", {})
         web["host"] = (f.get("web_host") or "127.0.0.1").strip()
         web["port"] = _int(f.get("web_port"), 5000, 1, 65535)
+
+        idea = cfg.setdefault("ideas", {})
+        idea["enabled"] = bool(f.get("ideas_enabled"))
+        idea["use_news"] = bool(f.get("ideas_use_news"))
+        idea["use_papers"] = bool(f.get("ideas_use_papers"))
+        idea["source_days"] = _int(f.get("ideas_source_days"), 7, 1, 90)
+        idea["max_items"] = _int(f.get("ideas_max_items"), 40, 5, 200)
+        idea["themes"] = _int(f.get("ideas_themes"), 4, 1, 6)
+        idea["per_theme"] = _int(f.get("ideas_per_theme"), 3, 1, 6)
+        idea["max_ideas"] = _int(f.get("ideas_max_ideas"), 10, 1, 30)
+        try:
+            idea["temperature"] = max(
+                0.0, min(1.5, float(f.get("ideas_temperature", 0.9))))
+        except (TypeError, ValueError):
+            idea["temperature"] = 0.9
+        idea["email_prefix"] = (
+            f.get("ideas_email_prefix") or "[创意工坊]").strip()
+        isch = idea.setdefault("schedule", {})
+        isch["enabled"] = bool(f.get("ideas_sched_enabled"))
+        iwd = f.get("ideas_sched_weekday", "fri")
+        isch["weekday"] = iwd if iwd in dict(WEEKDAYS) else "fri"
+        isch["hour"] = _int(f.get("ideas_sched_hour"), 18, 0, 23)
+        isch["minute"] = _int(f.get("ideas_sched_minute"), 0, 0, 59)
+        isch["send_email"] = bool(f.get("ideas_sched_email"))
 
         addresses = mail["to"] + mail["cc"]
         if llm["enabled"] and not (llm["base_url"] and llm["model"]):

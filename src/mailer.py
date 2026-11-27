@@ -174,6 +174,13 @@ def send_report(mail_cfg: dict, path: str | Path, date_label: str,
     _deliver(mail_cfg, msg, recipients, retries)
 
 
+def send_markdown(mail_cfg: dict, subject: str, markdown_text: str,
+                  retries: int = 3) -> None:
+    """发送任意 Markdown 内容（创意工坊等非日报场景）。"""
+    msg, recipients = build_message(mail_cfg, subject, markdown_text)
+    _deliver(mail_cfg, msg, recipients, retries)
+
+
 def send_alert(mail_cfg: dict, title: str, detail: str,
                retries: int = 1) -> None:
     """发送运行失败告警邮件。"""

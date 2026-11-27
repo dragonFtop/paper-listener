@@ -5,6 +5,27 @@
 同时抓取 AI 相关新闻 RSS（只取标题与摘要），日报附带「新闻与资讯」小节。
 自带 Web 应用：仪表盘、定时抓取、回溯扫描（自选年月区间，数量统计 + 主题分类）、在线配置。
 
+## 界面预览
+
+<table>
+  <tr>
+    <td width="58%"><img src="docs/screenshots/dashboard.png" alt="仪表盘：论文索引、主题分布、会议截稿与 LLM 用量"></td>
+    <td width="42%"><img src="docs/screenshots/ideas.png" alt="创意工坊：Agent 发散生成的创意档案"></td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/scan.png" alt="回溯扫描：扫描区间、论文清单与统计"></td>
+    <td><img src="docs/screenshots/settings.png" alt="系统设置：定时、LLM、邮件、数据源"></td>
+  </tr>
+</table>
+
+![监控配置](docs/screenshots/config.png)
+
+<p>
+  <img src="docs/screenshots/mobile.png" alt="移动端布局" width="280">
+</p>
+
+> 截图取自本地运行实例，界面使用「纸本索引」视觉风格；移动端自动切换为底部标签栏。
+
 ## 安装
 
 ```bash
@@ -22,11 +43,13 @@ python webapp.py            # 打开 http://127.0.0.1:5000
 ```
 
 - **仪表盘**：库内论文浏览（按主题/刊物筛选）、主题分布、近 7 天资讯、每日 token 用量、
-  会议截稿提醒、「立即抓取一次」
+  会议截稿提醒；页眉可直接「抓取论文 / 抓取新闻」
 - **回溯扫描**：自选起止年月（如 2023-03 ~ 2025-12，留空默认最近 24 个月），
   扫描监控刊物范围内的论文，规则自动主题分类，
   展示按主题/刊物/月份的数量统计；可再点「LLM 精修分类」提高归类准确度
-- **配置**：在线修改监控刊物类别、关键词、定时时间、扫描年限等
+- **监控配置**：在线修改监控刊物类别、抓取刊物、关键词组、主题分类与回溯区间
+- **系统设置**：定时任务、LLM 接口、邮件推送、数据源、摘要翻译、创意工坊与服务端口
+- **创意工坊**：把资讯与论文摘要交给 Agent 发散成创意，可归档并发送到邮箱
 - 应用运行期间按 `schedule`（默认每天 09:30）自动抓取，结果入库 `state/papers.db`
 
 ### 命令行
@@ -91,6 +114,28 @@ setx SMTP_PASSWORD "授权码"
 两者内容一致。发送失败按 2s/4s 退避重试 3 次，失败只记录日志，不影响本地日报与入库。
 当天无新内容时默认不发送，可用 `mail.send_when_empty` 改为始终发送。
 抓取或周报异常时会另发一封「运行失败」告警（`mail.alert_on_failure`，默认开启）。
+
+## 创意工坊（Agent）
+
+Web 导航「05 创意工坊」（`/ideas`）把抓到的外部资讯变成可执行的创意，而不是再做一次摘要。
+Agent 分五步，每步都可单独观察：
+
+1. **采集 Collect**：RSS 新闻归档、已入库论文摘要、页面手动粘贴的笔记（可混用）；
+2. **策展 Curate**：LLM 把原料聚类成若干「有张力」的主题（每条原料只归一个主题）；
+3. **发散 Diverge**：每个主题强制交替使用四类透镜——反向思考 / 跨域迁移 / 极端约束 / 组合创新，
+   温度默认 0.9；提示词禁止「用 AI 提升效率」这类空话，要求写清机制、使用者、场景与第一步；
+4. **收敛 Converge**：模型自评新颖度（novelty）与可行性（feasibility），按
+   `0.6×新颖 + 0.4×可行` 排序，并用标题归一化 + 相似度（≥0.82）去重，同时跳过与历史归档重复的创意；
+5. **归档 Archive**：追加 `state/ideas.jsonl`、生成 `output/ideas/<run_id>.md`、
+   元信息写入 `state/last_ideas.json`。
+
+邮件：页面「发送本期到邮箱」按钮手动发送；也可在系统设置开启「创意定时生成」，
+每周固定时间自动生成并在 `send_email` 为真时发送。两者都复用现有 SMTP 配置，
+发送时不会覆盖日报文件。
+
+配置在 `config.yaml` 的 `ideas` 段（`themes` / `per_theme` / `max_ideas` / `temperature` /
+`source_days` / `use_news` / `use_papers` / `schedule` 等），也可在「系统设置」页调整。
+创意 Agent 必须有 LLM：未配置 API Key 时会直接报错而不是降级，避免产出无意义的模板化点子。
 
 ## 日志
 
@@ -159,11 +204,12 @@ setx SMTP_PASSWORD "授权码"
 │   ├── llm.py            # LLM 相关性评分与主题分类（并发 + 重试）
 │   ├── venues.py         # 重点期刊/会议表解析、匹配与截稿提醒
 │   ├── translate.py      # 摘要中译：LLM 优先，MyMemory 兜底
+│   ├── ideas.py          # 创意工坊 Agent：采集 → 聚类 → 四透镜发散 → 评分去重 → 归档
 │   ├── mailer.py         # 日报邮件：Markdown→HTML 渲染 + SMTP 发送（重试）
 │   └── digest.py         # Markdown 日报生成
-├── state/                # seen.json / papers.db / news_archive.jsonl / token_usage.json（自动生成）
+├── state/                # seen.json / papers.db / news_archive.jsonl / ideas.jsonl 等（自动生成）
 ├── logs/                 # app.log 运行日志（自动生成、自动轮转）
-└── output/               # 日报（output/）与周报（output/weekly/）
+└── output/               # 日报（output/）、周报（output/weekly/）、创意报告（output/ideas/）
 ```
 
 ## 测试

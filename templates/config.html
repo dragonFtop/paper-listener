@@ -1,10 +1,15 @@
 {% extends "base.html" %}
 {% block title %}配置 - 论文监听器{% endblock %}
 {% block content %}
-<header class="masthead">
-  <p class="eyebrow">03 · Settings</p>
-  <h1>配置</h1>
-  <p class="lede">调整监控刊物类别、筛选关键词组、定时窗口与回溯区间。保存会重写 config.yaml，原文件自动备份。</p>
+<header class="masthead masthead--actions">
+  <div class="masthead__text">
+    <p class="eyebrow">03 · Monitor</p>
+    <h1>监控配置</h1>
+    <p class="lede">调整监控刊物类别、筛选关键词组、定时窗口与回溯区间。保存会重写 config.yaml，原文件自动备份。</p>
+  </div>
+  <div class="masthead__actions">
+    <button type="submit" class="btn" form="configForm">保存配置</button>
+  </div>
 </header>
 
 {% if saved %}
@@ -21,7 +26,15 @@
 </div>
 {% endif %}
 
-<form method="post">
+<nav class="section-nav" aria-label="配置分区快捷跳转">
+  <a href="#sec-categories">刊物类别</a>
+  <a href="#sec-venues">抓取刊物</a>
+  <a href="#sec-keywords">关键词组</a>
+  <a href="#sec-topics">主题分类</a>
+  <a href="#sec-scan">回溯区间</a>
+</nav>
+
+<form id="configForm" method="post">
   <section class="panel" aria-labelledby="cfg-title">
     <div class="panel__head">
       <h2 class="panel__title" id="cfg-title">监控配置</h2>
@@ -32,7 +45,7 @@
       定时、LLM、邮件、数据源等系统参数在「系统设置」中调整；API Key 与主题桶仍直接编辑 config.yaml。
     </p>
 
-    <div class="subpanel">
+    <div class="subpanel" id="sec-categories">
       <h3 class="panel__title">监控刊物类别</h3>
       <p class="form-hint" style="margin-top:0">来自刊物表的「类型」列，勾选后纳入回溯扫描范围。</p>
       {% set cur = cfg.venues.categories or [] %}
@@ -46,7 +59,7 @@
       </div>
     </div>
 
-    <div class="subpanel">
+    <div class="subpanel" id="sec-venues">
       <h3 class="panel__title">论文抓取刊物</h3>
       <p class="form-hint" style="margin-top:0">
         可多选具体刊物。勾选后，日常论文抓取与回溯扫描只覆盖这些刊物（上方「类别」勾选此时不生效）；
@@ -71,7 +84,7 @@
       {% endfor %}
     </div>
 
-    <div class="subpanel">
+    <div class="subpanel" id="sec-keywords">
       <h3 class="panel__title">筛选关键词组</h3>
       <p class="form-hint" style="margin-top:0">
         组名和内容都自己定，不限于「模态 / 安全」。规则：<b>组间 AND、组内 OR</b>——
@@ -98,7 +111,7 @@
       <button type="button" class="btn btn--ghost btn--sm" onclick="addGroup()">添加关键词组</button>
     </div>
 
-    <div class="subpanel">
+    <div class="subpanel" id="sec-topics">
       <h3 class="panel__title">主题分类</h3>
       <p class="form-hint" style="margin-top:0">
         主题桶决定仪表盘的主题分布与筛选下拉，也会用于 LLM 分类。名称可自定义，关键词每行一个；
@@ -126,7 +139,7 @@
       <p class="form-hint">改动对之后的新抓取与回溯扫描生效；已入库论文的主题需重新回溯或 LLM 精修后更新。</p>
     </div>
 
-    <div class="subpanel">
+    <div class="subpanel" id="sec-scan">
       <h3 class="panel__title">回溯扫描区间</h3>
       <p class="form-hint" style="margin-top:0">留空 = 最近 24 个月；终点包含当月。</p>
       <div class="filters" style="margin-top:12px">

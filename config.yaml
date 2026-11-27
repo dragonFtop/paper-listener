@@ -209,6 +209,26 @@ weekly:
   top_per_topic: 5      # 每主题精选条数
   news_top: 10          # 本周动态条数
   dir: output/weekly
+ideas:                   # 创意工坊 Agent：资讯/摘要 → 主题聚类 → 四重视角发散 → 归档/邮件
+  enabled: true
+  use_news: true         # 默认原料：RSS 新闻归档
+  use_papers: true       # 默认原料：已入库论文摘要
+  source_days: 7         # 原料时间范围（天）
+  max_items: 40          # 单期原料上限
+  themes: 4              # 聚类主题数上限
+  per_theme: 3           # 每个主题生成的 idea 数
+  max_ideas: 10          # 单期最终保留上限
+  temperature: 0.9       # 发散温度（越高越跳脱）
+  email_prefix: '[创意工坊]'
+  archive_file: state/ideas.jsonl
+  last_run_file: state/last_ideas.json
+  report_dir: output/ideas
+  schedule:              # 定时生成（默认关闭）；send_email=true 时生成后自动发信
+    enabled: false
+    weekday: fri
+    hour: 18
+    minute: 0
+    send_email: true
 schedule:
   enabled: true
   hour: 9

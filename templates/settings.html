@@ -12,11 +12,18 @@
 {% set ax = (src.get('arxiv') or {}) %}
 {% set tr = cfg.get('translate', {}) %}
 {% set web = cfg.get('web', {}) %}
+{% set idc = cfg.get('ideas', {}) %}
+{% set isch = (idc.get('schedule') or {}) %}
 
-<header class="masthead">
-  <p class="eyebrow">04 · System</p>
-  <h1>系统设置</h1>
-  <p class="lede">定时任务、LLM 精筛、邮件推送、数据源、摘要翻译与服务端口。密钥只从环境变量读取，不写入配置文件。</p>
+<header class="masthead masthead--actions">
+  <div class="masthead__text">
+    <p class="eyebrow">04 · System</p>
+    <h1>系统设置</h1>
+    <p class="lede">定时任务、LLM 精筛、邮件推送、数据源、摘要翻译、创意工坊与服务端口。密钥只从环境变量读取，不写入配置文件。</p>
+  </div>
+  <div class="masthead__actions">
+    <button type="submit" class="btn" form="settingsForm">保存设置</button>
+  </div>
 </header>
 
 {% if saved %}
@@ -33,7 +40,17 @@
 </div>
 {% endif %}
 
-<form method="post">
+<nav class="section-nav" aria-label="设置分区快捷跳转">
+  <a href="#sec-schedule">定时任务</a>
+  <a href="#sec-llm">LLM 精筛</a>
+  <a href="#sec-mail">邮件推送</a>
+  <a href="#sec-sources">数据源</a>
+  <a href="#sec-translate">摘要翻译</a>
+  <a href="#sec-ideas">创意工坊</a>
+  <a href="#sec-service">服务</a>
+</nav>
+
+<form id="settingsForm" method="post">
   <section class="panel" aria-labelledby="sys-title">
     <div class="panel__head">
       <h2 class="panel__title" id="sys-title">运行参数</h2>
@@ -44,7 +61,7 @@
       刊物类别、关键词组等监控配置仍在 <a href="/config">监控配置</a> 页。
     </p>
 
-    <div class="subpanel">
+    <div class="subpanel" id="sec-schedule">
       <h3 class="panel__title">定时任务与抓取窗口</h3>
       <div class="form-row" style="margin-top:12px">
         <label class="check">
@@ -106,7 +123,7 @@
       <p class="form-hint">默认 8 点 + 24 小时 = 前一天 8:00 → 今天 8:00；最长可回溯 720 小时（30 天）。</p>
     </div>
 
-    <div class="subpanel">
+    <div class="subpanel" id="sec-llm">
       <h3 class="panel__title">LLM 精筛</h3>
       <div class="form-row" style="margin-top:12px">
         <label class="check">
@@ -160,7 +177,7 @@
       <p class="form-hint">密钥只从环境变量读取，不落盘、不回显；状态按当前服务进程的环境判断。</p>
     </div>
 
-    <div class="subpanel">
+    <div class="subpanel" id="sec-mail">
       <h3 class="panel__title">邮件推送</h3>
       <div class="form-row" style="margin-top:12px">
         <label class="check">
@@ -238,7 +255,7 @@
       </p>
     </div>
 
-    <div class="subpanel">
+    <div class="subpanel" id="sec-sources">
       <h3 class="panel__title">数据源</h3>
       <div class="form-row" style="margin-top:12px">
         <label class="check">
@@ -268,7 +285,7 @@
       <p class="form-hint">RSS 源列表（feeds）与 OpenAlex 检索式仍在 config.yaml 的 sources 段维护。</p>
     </div>
 
-    <div class="subpanel">
+    <div class="subpanel" id="sec-translate">
       <h3 class="panel__title">摘要翻译</h3>
       <div class="form-row" style="margin-top:12px">
         <label class="check">
@@ -296,7 +313,84 @@
       </div>
     </div>
 
-    <div class="subpanel">
+    <div class="subpanel" id="sec-ideas">
+      <h3 class="panel__title">创意工坊</h3>
+      <div class="form-row" style="margin-top:12px">
+        <label class="check">
+          <input type="checkbox" name="ideas_enabled" {{ 'checked' if idc.get('enabled', True) }}>
+          <span><b>启用创意 Agent</b></span>
+        </label>
+        <label class="check">
+          <input type="checkbox" name="ideas_use_news" {{ 'checked' if idc.get('use_news', True) }}>
+          <span>默认使用 RSS 新闻</span>
+        </label>
+        <label class="check">
+          <input type="checkbox" name="ideas_use_papers" {{ 'checked' if idc.get('use_papers', True) }}>
+          <span>默认使用论文摘要</span>
+        </label>
+      </div>
+
+      <div class="grid-fields" style="margin-top:14px">
+        <label class="field">
+          <span class="field-label">原料时间范围（天）</span>
+          <input type="number" name="ideas_source_days" min="1" max="90" value="{{ idc.get('source_days', 7) }}">
+        </label>
+        <label class="field">
+          <span class="field-label">单期原料上限</span>
+          <input type="number" name="ideas_max_items" min="5" max="200" value="{{ idc.get('max_items', 40) }}">
+        </label>
+        <label class="field">
+          <span class="field-label">聚类主题数</span>
+          <input type="number" name="ideas_themes" min="1" max="6" value="{{ idc.get('themes', 4) }}">
+        </label>
+        <label class="field">
+          <span class="field-label">每主题 idea 数</span>
+          <input type="number" name="ideas_per_theme" min="1" max="6" value="{{ idc.get('per_theme', 3) }}">
+        </label>
+        <label class="field">
+          <span class="field-label">单期保留上限</span>
+          <input type="number" name="ideas_max_ideas" min="1" max="30" value="{{ idc.get('max_ideas', 10) }}">
+        </label>
+        <label class="field">
+          <span class="field-label">发散温度（0–1.5）</span>
+          <input type="number" name="ideas_temperature" min="0" max="1.5" step="0.1" value="{{ idc.get('temperature', 0.9) }}">
+        </label>
+        <label class="field">
+          <span class="field-label">邮件主题前缀</span>
+          <input type="text" name="ideas_email_prefix" value="{{ idc.get('email_prefix', '[创意工坊]') }}">
+        </label>
+      </div>
+
+      <div class="form-row" style="margin-top:16px">
+        <label class="check">
+          <input type="checkbox" name="ideas_sched_enabled" {{ 'checked' if isch.get('enabled') }}>
+          <span><b>启用创意定时生成</b></span>
+        </label>
+        <label class="inline-field">
+          <span>每周</span>
+          <select name="ideas_sched_weekday">
+            {% for key, label in weekdays %}
+            <option value="{{ key }}" {{ 'selected' if isch.get('weekday', 'fri') == key }}>{{ label }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <label class="inline-field">
+          <input type="number" name="ideas_sched_hour" min="0" max="23" value="{{ isch.get('hour', 18) }}">
+          <span>时</span>
+        </label>
+        <label class="inline-field">
+          <input type="number" name="ideas_sched_minute" min="0" max="59" value="{{ isch.get('minute', 0) }}">
+          <span>分</span>
+        </label>
+        <label class="check">
+          <input type="checkbox" name="ideas_sched_email" {{ 'checked' if isch.get('send_email', True) }}>
+          <span>生成后自动发邮件</span>
+        </label>
+      </div>
+      <p class="form-hint">定时生成会消耗 LLM token；手动生成仍受每日预算限制。邮件发送复用上方 SMTP 配置。</p>
+    </div>
+
+    <div class="subpanel" id="sec-service">
       <h3 class="panel__title">服务</h3>
       <div class="grid-fields" style="margin-top:12px">
         <label class="field">

@@ -1,0 +1,222 @@
+{% extends "base.html" %}
+{% block title %}创意工坊 - 论文监听器{% endblock %}
+{% block content %}
+<header class="masthead">
+  <p class="eyebrow">05 · Workshop</p>
+  <h1>创意工坊</h1>
+  <p class="lede">把外部资讯、论文摘要或你的随手笔记交给 Agent：先聚类成有张力的主题，再用反向、跨域、极端约束、组合四种视角发散，自评后归档，可一键发到邮箱。</p>
+</header>
+
+{% if not llm_ready %}
+<div class="flash flash--err" role="alert">
+  <span class="flash__title">LLM 未就绪</span>
+  <span>创意 Agent 需要 LLM：请先在 <a href="/settings">系统设置</a> 配置接口与 API Key 环境变量，并设置该环境变量后重启服务。</span>
+</div>
+{% endif %}
+
+<div class="split">
+  <section class="panel" aria-labelledby="gen-title">
+    <div class="panel__head">
+      <h2 class="panel__title" id="gen-title">生成一期</h2>
+      <span class="panel__meta">{{ source_days }} 天原料 · 新闻 {{ news_count }} / 论文 {{ paper_count }}</span>
+    </div>
+
+    <form id="ideaForm" method="post" action="/ideas/generate">
+      <label class="field">
+        <span class="field-label">手动粘贴（可选，空行分隔多条）</span>
+        <textarea name="manual_text" rows="5"
+                  placeholder="一段观察、一个链接、几条笔记……Agent 会把它们和其他原料一起碰撞。"></textarea>
+      </label>
+
+      <div class="form-row" style="margin-top:14px">
+        <label class="check">
+          <input type="checkbox" name="use_news" {{ 'checked' if ideas_cfg.get('use_news', True) }}>
+          <span>用 RSS 新闻（{{ news_count }} 条）</span>
+        </label>
+        <label class="check">
+          <input type="checkbox" name="use_papers" {{ 'checked' if ideas_cfg.get('use_papers', True) }}>
+          <span>用论文摘要（{{ paper_count }} 篇）</span>
+        </label>
+      </div>
+
+      <div class="form-row" style="margin-top:16px">
+        <button type="submit" class="btn" id="genBtn">开始发散</button>
+        <span class="muted">主题 {{ ideas_cfg.get('themes', 4) }} 个 × 每个 {{ ideas_cfg.get('per_theme', 3) }} 条，最终保留 {{ ideas_cfg.get('max_ideas', 10) }} 条</span>
+      </div>
+    </form>
+
+    <p class="status-line" id="progress" role="status" aria-live="polite" hidden></p>
+    <div class="progress-wrap" id="pouter" hidden>
+      <div class="progress" role="progressbar" aria-label="创意生成进度" aria-valuemin="0" aria-valuemax="100">
+        <div class="progress__fill" id="bar"></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel" aria-labelledby="run-title">
+    <div class="panel__head">
+      <h2 class="panel__title" id="run-title">本期概况</h2>
+      <span class="panel__meta">Last run</span>
+    </div>
+    {% if last_run %}
+    <div class="form-row">
+      <span class="chip">{{ last_run.get('created_at', '')[:16] }}</span>
+      <span class="chip">原料 {{ last_run.get('items', 0) }}</span>
+      <span class="chip">主题 {{ last_run.get('themes', 0) }}</span>
+      <span class="chip chip--seal">创意 {{ last_run.get('ideas', 0) }}</span>
+      <span class="chip">token {{ last_run.get('tokens', 0) }}</span>
+    </div>
+    <p class="form-hint">来源：{{ (last_run.get('sources') or []) | join('、') or '—' }}</p>
+    {% else %}
+    <p class="muted">还没有生成记录。点左侧「开始发散」，Agent 会先聚类，再逐个主题发散。</p>
+    {% endif %}
+
+    <div style="margin-top:16px; padding-top:14px; border-top:1px solid var(--rule)">
+      <form method="post" action="/ideas/email" id="mailForm">
+        <button type="submit" class="btn btn--ghost" id="mailBtn"
+                {{ 'disabled' if not mail_ready }}>发送本期到邮箱</button>
+      </form>
+      <p class="status-line" id="mailStatus" role="status" aria-live="polite" hidden></p>
+      {% if not mail_ready %}
+      <p class="form-hint">邮件未启用：到 <a href="/settings">系统设置</a> 填写 SMTP、收件人并开启邮件推送。</p>
+      {% elif not mail_key_set %}
+      <p class="form-hint">授权码环境变量未设置，发送会失败；请设置后重启服务。</p>
+      {% endif %}
+    </div>
+  </section>
+</div>
+
+<section class="panel" aria-labelledby="archive-title">
+  <div class="panel__head">
+    <h2 class="panel__title" id="archive-title">创意档案</h2>
+    <span class="panel__meta">Archive · {{ ideas | length }} 条</span>
+  </div>
+  {% if not ideas %}
+  <p class="muted">暂无创意。手工触发一次，或在系统设置里开启创意周报定时。</p>
+  {% else %}
+  <div class="idea-grid">
+    {% for it in ideas %}
+    <article class="idea">
+      <div class="idea__top">
+        <span class="chip chip--seal">{{ it.get('lens') or '发散' }}</span>
+        <span class="chip">{{ it.get('theme') or '未分组' }}</span>
+        <span class="idea__score">新颖 {{ it.get('novelty', 0) }} · 可行 {{ it.get('feasibility', 0) }}</span>
+      </div>
+      <h3>{{ it.get('title') }}</h3>
+      {% if it.get('one_liner') %}<p class="idea__one">{{ it.get('one_liner') }}</p>{% endif %}
+      {% if it.get('description') %}<p class="idea__desc">{{ it.get('description') }}</p>{% endif %}
+      {% if it.get('first_step') %}
+      <p class="idea__step">
+        <span class="field-label">第一步</span>{{ it.get('first_step') }}
+      </p>
+      {% endif %}
+      <div class="idea__foot">
+        <span>{{ (it.get('tags') or []) | join(' / ') or '未标注' }}</span>
+        <span>{{ it.get('created_at', '')[:10] }}{% if it.get('signals') %} · 灵感 {{ it.get('signals') | length }} 条{% endif %}</span>
+      </div>
+    </article>
+    {% endfor %}
+  </div>
+  {% endif %}
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script>
+let sawRunning = false;
+let polling = false;
+
+async function poll() {
+  if (polling) return;
+  polling = true;
+  try {
+    const r = await fetch('/api/status');
+    const j = await r.json();
+    const el = document.getElementById('progress');
+    const outer = document.getElementById('pouter');
+    const bar = document.getElementById('bar');
+    const btn = document.getElementById('genBtn');
+    if (j.running) {
+      sawRunning = true;
+      el.hidden = false; outer.hidden = false;
+      el.className = 'status-line';
+      el.textContent = 'Agent 进行中：' + j.stage +
+        (j.total ? ' ' + j.done + ' / ' + j.total : '');
+      const pct = j.total ? Math.round(100 * j.done / j.total) : 25;
+      bar.style.width = pct + '%';
+      bar.parentElement.setAttribute('aria-valuenow', pct);
+      if (btn) btn.disabled = true;
+      polling = false;
+      setTimeout(poll, 1500);
+      return;
+    }
+    if (j.stage === '完成' || j.stage === '失败') {
+      if (sawRunning && !j.error) {
+        sawRunning = false;
+        polling = false;
+        await window.refreshMain(location.href, '本期创意已生成');
+        return;
+      }
+      if (j.error) {
+        el.hidden = false; outer.hidden = true; el.className = 'status-line err';
+        el.textContent = '生成失败：' + j.error;
+      }
+      if (btn) btn.disabled = false;
+    }
+  } catch (e) { /* 静默，下轮重试 */ }
+  polling = false;
+}
+poll();
+
+document.getElementById('ideaForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const form = e.target;
+  const btn = document.getElementById('genBtn');
+  const el = document.getElementById('progress');
+  btn.disabled = true;
+  el.hidden = false; el.className = 'status-line';
+  el.textContent = '正在启动 Agent…';
+  try {
+    const resp = await fetch(form.action, { method: 'POST', body: new FormData(form) });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok || data.ok === false) {
+      el.className = 'status-line err';
+      el.textContent = '无法启动：' + (data.error || resp.statusText);
+      btn.disabled = false;
+      return;
+    }
+    sawRunning = true;
+    poll();
+  } catch (err) {
+    el.className = 'status-line err';
+    el.textContent = '网络异常：' + err;
+    btn.disabled = false;
+  }
+});
+
+document.getElementById('mailForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const status = document.getElementById('mailStatus');
+  const btn = document.getElementById('mailBtn');
+  btn.disabled = true;
+  status.hidden = false; status.className = 'status-line';
+  status.textContent = '正在发送…';
+  try {
+    const resp = await fetch(e.target.action, { method: 'POST' });
+    const data = await resp.json().catch(() => ({}));
+    if (resp.ok && data.ok) {
+      status.className = 'status-line ok';
+      status.textContent = data.message || '已发送';
+    } else {
+      status.className = 'status-line err';
+      status.textContent = '发送失败：' + (data.error || resp.statusText);
+    }
+  } catch (err) {
+    status.className = 'status-line err';
+    status.textContent = '网络异常：' + err;
+  } finally {
+    btn.disabled = false;
+  }
+});
+</script>
+{% endblock %}

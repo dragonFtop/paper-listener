@@ -1,11 +1,33 @@
 {% extends "base.html" %}
 {% block title %}仪表盘 - 论文监听器{% endblock %}
 {% block content %}
-<header class="masthead">
-  <p class="eyebrow">01 · Overview</p>
-  <h1>仪表盘</h1>
-  <p class="lede">每天定时抓取的重点期刊、会议论文与 arXiv 预印本，连同会议截稿、资讯和 LLM 用量，收在一份可筛选的索引里。</p>
+{% set shown_total = (venue_papers | length) + (papers | length) %}
+<header class="masthead masthead--actions">
+  <div class="masthead__text">
+    <p class="eyebrow">01 · Overview</p>
+    <h1>仪表盘</h1>
+    <p class="lede">每天抓取的重点期刊、会议论文与 arXiv 预印本，连同会议截稿、资讯和 LLM 用量，收在一份可筛选的索引里。</p>
+  </div>
+  <div class="masthead__actions">
+    <form method="post" action="/run-now" data-run>
+      <input type="hidden" name="scope" value="paper">
+      <button type="submit" class="btn" id="runPaperBtn">抓取论文</button>
+    </form>
+    <form method="post" action="/run-now" data-run>
+      <input type="hidden" name="scope" value="news">
+      <button type="submit" class="btn btn--ghost" id="runNewsBtn">抓取新闻</button>
+    </form>
+  </div>
 </header>
+
+<div class="taskbar">
+  <p class="status-line" id="progress" role="status" aria-live="polite" hidden></p>
+  <div class="progress-wrap" id="pouter" hidden>
+    <div class="progress" role="progressbar" aria-label="抓取进度" aria-valuemin="0" aria-valuemax="100">
+      <div class="progress__fill" id="bar"></div>
+    </div>
+  </div>
+</div>
 
 <div class="metrics">
   <div class="metric metric--seal">
@@ -26,7 +48,120 @@
   </div>
 </div>
 
-<div class="split">
+<section class="panel index-panel" aria-labelledby="index-title">
+  <div class="panel__head">
+    <h2 class="panel__title" id="index-title">论文索引</h2>
+    <span class="panel__meta">Index · {{ shown_total }} 篇</span>
+  </div>
+
+  <form method="get" class="filters filterbar js-filter">
+    <div class="field">
+      <label class="field-label" for="f-topic">主题</label>
+      <select id="f-topic" name="topic">
+        <option value="">全部主题</option>
+        {% for t in topics %}<option value="{{ t }}" {{ 'selected' if t == filter_topic }}>{{ t }}</option>{% endfor %}
+      </select>
+    </div>
+    <div class="field">
+      <label class="field-label" for="f-venue">刊物</label>
+      <select id="f-venue" name="venue">
+        <option value="">全部刊物</option>
+        {% for v in venues %}<option value="{{ v }}" {{ 'selected' if v == filter_venue }}>{{ v }}</option>{% endfor %}
+      </select>
+    </div>
+    <button type="submit" class="btn btn--ghost btn--sm">应用筛选</button>
+    {% if filter_topic or filter_venue %}
+    <a class="muted clear-filter" href="/">清除筛选</a>
+    {% endif %}
+    <span class="filterbar__count">
+      {% if filter_topic or filter_venue %}已筛选{% else %}当前显示{% endif %}
+      {{ shown_total }} 篇
+    </span>
+  </form>
+
+  <div class="index-section" aria-labelledby="venue-title">
+    <div class="index-section__head">
+      <h3 class="index-section__title" id="venue-title">重点期刊 / 会议论文</h3>
+      <span class="panel__meta">Venue papers · {{ venue_papers | length }} 篇</span>
+    </div>
+    {% if not venue_papers %}
+    <p class="muted">暂无数据。点右上角「抓取论文」，或到「回溯扫描」做历史回溯。</p>
+    {% else %}
+    <div class="table-wrap" tabindex="0" role="region" aria-label="重点期刊与会议论文清单，可横向滚动">
+      <table>
+        <thead>
+          <tr>
+            <th style="width:96px">日期</th>
+            <th>标题</th>
+            <th style="width:196px">刊物</th>
+            <th style="width:140px">主题</th>
+            <th style="width:56px">评分</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for p in venue_papers %}
+          <tr>
+            <td class="cell-date">{{ p.published[:10] }}</td>
+            <td class="cell-title">
+              <a href="{{ p.url }}" target="_blank" rel="noopener">{{ p.title }}</a>
+              {% if p.reason %}<div class="cell-sub">{{ p.reason }}</div>{% endif %}
+            </td>
+            <td>
+              <span class="chip chip--seal">{{ p.venue_tag }}</span>
+              {% set k = kind_map.get(p.venue_tag) %}
+              {% if k %}<span class="chip {{ 'chip--jade' if k == '期刊' else 'chip--ochre' }}">{{ k }}</span>{% endif %}
+              <div class="cell-sub">{{ p.source[:42] }}</div>
+            </td>
+            <td>{% if p.topic %}<span class="chip chip--muted">{{ p.topic }}</span>{% endif %}</td>
+            <td class="cell-score">{{ p.score | round(0) if p.score is not none else '—' }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+  </div>
+
+  <div class="index-section" aria-labelledby="arxiv-title">
+    <div class="index-section__head">
+      <h3 class="index-section__title" id="arxiv-title">arXiv 预印本</h3>
+      <span class="panel__meta">Preprints · {{ papers | length }} 篇</span>
+    </div>
+    {% if not papers %}
+    <p class="muted">暂无数据。</p>
+    {% else %}
+    <div class="table-wrap" tabindex="0" role="region" aria-label="arXiv 预印本清单，可横向滚动">
+      <table>
+        <thead>
+          <tr>
+            <th style="width:96px">日期</th>
+            <th>标题</th>
+            <th style="width:196px">来源</th>
+            <th style="width:140px">主题</th>
+            <th style="width:56px">评分</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for p in papers %}
+          <tr>
+            <td class="cell-date">{{ p.published[:10] }}</td>
+            <td class="cell-title">
+              <a href="{{ p.url }}" target="_blank" rel="noopener">{{ p.title }}</a>
+              {% if p.reason %}<div class="cell-sub">{{ p.reason }}</div>{% endif %}
+            </td>
+            <td><span class="cell-sub" style="margin-top:0">{{ p.source[:42] }}</span></td>
+            <td>{% if p.topic %}<span class="chip chip--muted">{{ p.topic }}</span>{% endif %}</td>
+            <td class="cell-score">{{ p.score | round(0) if p.score is not none else '—' }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+  </div>
+</section>
+
+<div class="insight-grid">
   <section class="panel" aria-labelledby="topic-title">
     <div class="panel__head">
       <h2 class="panel__title" id="topic-title">主题分布</h2>
@@ -72,9 +207,7 @@
       <p class="muted">近 60 天内没有需要提醒的截稿。可在 config.yaml 的 venues 段调整提醒天数。</p>
     {% endif %}
   </section>
-</div>
 
-<div class="split split--even">
   <section class="panel" aria-labelledby="token-title">
     <div class="panel__head">
       <h2 class="panel__title" id="token-title">LLM token 用量</h2>
@@ -121,131 +254,6 @@
     {% endif %}
   </section>
 </div>
-
-<section class="panel" aria-labelledby="browse-title">
-  <div class="panel__head">
-    <h2 class="panel__title" id="browse-title">筛选浏览</h2>
-    <div class="form-row" style="margin:0">
-      <form method="post" action="/run-now" data-run style="margin:0">
-        <input type="hidden" name="scope" value="paper">
-        <button type="submit" class="btn" id="runPaperBtn">抓取论文</button>
-      </form>
-      <form method="post" action="/run-now" data-run style="margin:0">
-        <input type="hidden" name="scope" value="news">
-        <button type="submit" class="btn btn--ghost" id="runNewsBtn">抓取新闻</button>
-      </form>
-    </div>
-  </div>
-
-  <p class="status-line" id="progress" role="status" aria-live="polite" hidden></p>
-  <div class="progress-wrap" id="pouter" hidden>
-    <div class="progress" role="progressbar" aria-label="抓取进度" aria-valuemin="0" aria-valuemax="100">
-      <div class="progress__fill" id="bar"></div>
-    </div>
-  </div>
-
-  <form method="get" class="filters js-filter" style="margin-top:16px">
-    <div class="field">
-      <label class="field-label" for="f-topic">主题</label>
-      <select id="f-topic" name="topic">
-        <option value="">全部主题</option>
-        {% for t in topics %}<option value="{{ t }}" {{ 'selected' if t == filter_topic }}>{{ t }}</option>{% endfor %}
-      </select>
-    </div>
-    <div class="field">
-      <label class="field-label" for="f-venue">刊物</label>
-      <select id="f-venue" name="venue">
-        <option value="">全部刊物</option>
-        {% for v in venues %}<option value="{{ v }}" {{ 'selected' if v == filter_venue }}>{{ v }}</option>{% endfor %}
-      </select>
-    </div>
-    <button type="submit" class="btn btn--ghost btn--sm">应用筛选</button>
-    {% if filter_topic or filter_venue %}
-    <a class="muted clear-filter" href="/">清除筛选</a>
-    {% endif %}
-  </form>
-</section>
-
-<section class="panel" aria-labelledby="venue-title">
-  <div class="panel__head">
-    <h2 class="panel__title" id="venue-title">重点期刊 / 会议论文</h2>
-    <span class="panel__meta">Venue papers · {{ venue_papers | length }} 篇</span>
-  </div>
-  {% if not venue_papers %}
-  <p class="muted">暂无数据。点上方「立即抓取一次」，或到「回溯扫描」做历史回溯。</p>
-  {% else %}
-  <div class="table-wrap">
-    <table>
-      <thead>
-        <tr>
-          <th style="width:96px">日期</th>
-          <th>标题</th>
-          <th style="width:196px">刊物</th>
-          <th style="width:140px">主题</th>
-          <th style="width:56px">评分</th>
-        </tr>
-      </thead>
-      <tbody>
-        {% for p in venue_papers %}
-        <tr>
-          <td class="cell-date">{{ p.published[:10] }}</td>
-          <td class="cell-title">
-            <a href="{{ p.url }}" target="_blank" rel="noopener">{{ p.title }}</a>
-            {% if p.reason %}<div class="cell-sub">{{ p.reason }}</div>{% endif %}
-          </td>
-          <td>
-            <span class="chip chip--seal">{{ p.venue_tag }}</span>
-            {% set k = kind_map.get(p.venue_tag) %}
-            {% if k %}<span class="chip {{ 'chip--jade' if k == '期刊' else 'chip--ochre' }}">{{ k }}</span>{% endif %}
-            <div class="cell-sub">{{ p.source[:42] }}</div>
-          </td>
-          <td>{% if p.topic %}<span class="chip chip--muted">{{ p.topic }}</span>{% endif %}</td>
-          <td class="cell-score">{{ p.score | round(0) if p.score is not none else '—' }}</td>
-        </tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  </div>
-  {% endif %}
-</section>
-
-<section class="panel" aria-labelledby="arxiv-title">
-  <div class="panel__head">
-    <h2 class="panel__title" id="arxiv-title">arXiv 预印本</h2>
-    <span class="panel__meta">Preprints · {{ papers | length }} 篇</span>
-  </div>
-  {% if not papers %}
-  <p class="muted">暂无数据。</p>
-  {% else %}
-  <div class="table-wrap">
-    <table>
-      <thead>
-        <tr>
-          <th style="width:96px">日期</th>
-          <th>标题</th>
-          <th style="width:196px">来源</th>
-          <th style="width:140px">主题</th>
-          <th style="width:56px">评分</th>
-        </tr>
-      </thead>
-      <tbody>
-        {% for p in papers %}
-        <tr>
-          <td class="cell-date">{{ p.published[:10] }}</td>
-          <td class="cell-title">
-            <a href="{{ p.url }}" target="_blank" rel="noopener">{{ p.title }}</a>
-            {% if p.reason %}<div class="cell-sub">{{ p.reason }}</div>{% endif %}
-          </td>
-          <td><span class="cell-sub" style="margin-top:0">{{ p.source[:42] }}</span></td>
-          <td>{% if p.topic %}<span class="chip chip--muted">{{ p.topic }}</span>{% endif %}</td>
-          <td class="cell-score">{{ p.score | round(0) if p.score is not none else '—' }}</td>
-        </tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  </div>
-  {% endif %}
-</section>
 {% endblock %}
 
 {% block scripts %}
